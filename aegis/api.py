@@ -7,8 +7,9 @@ from .brain import BrainError, LlamaServerBackend, run_once
 from .funding import build_registry, run_offline_demo
 from .guardian import Policy
 from .research import ResearchError, fetch_and_store, verify_quote
+from .agent_research import LlamaResearchSelector, research_once
 
-app = FastAPI(title="AEGIS", version="0.3.0-dev",
+app = FastAPI(title="AEGIS", version="0.4.0-dev",
               description="Local-first tool prototype; research retrieval is user-invoked")
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -83,3 +84,26 @@ def research_verify(request: QuoteRequest):
         return verify_quote(workspace(), request.source_id, request.quote)
     except ResearchError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+class AgentResearchRequest(BaseModel):
+    prompt: str = Field(min_length=1, max_length=2000)
+    url: str = Field(min_length=1, max_length=2048)
+    quote: str | None = Field(default=None, min_length=12, max_length=1500)
+
+
+@app.post("/agent/research")
+def agent_research(request: AgentResearchRequest):
+    """One model-selected retrieval of an explicitly supplied URL.
+
+    The model cannot provide or modify URLs, and sources are never model instructions.
+    """
+    try:
+        return research_once(request.prompt, request.url,
+                             LlamaResearchSelector(), workspace(), request.quote)
+    except ResearchError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except BrainError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
