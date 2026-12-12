@@ -1,0 +1,23 @@
+# Python and editors
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.idea/
+.vscode/
+# Never commit credentials, private data, downloaded models or results
+.env
+.env.*
+!.env.example
+*.gguf
+*.db
+*.sqlite
+*.sqlite3
+workspace/
+phase0/results/
+results/
+secrets/
+credentials*.json
+*token*.json

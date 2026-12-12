@@ -1,0 +1,14 @@
+[
+  {
+    "organization": "Example Education Foundation A",
+    "region": "Fictional Region A",
+    "eligibility": "Example schools with digital literacy programs",
+    "source_url": "https://example.com/foundation-a"
+  },
+  {
+    "organization": "Example Learning Trust B",
+    "region": "Fictional Region B",
+    "eligibility": "Example nonprofit schools",
+    "source_url": "https://example.org/foundation-b"
+  }
+]
