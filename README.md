@@ -64,3 +64,31 @@ If the repository is private, GitHub access must be granted before cloning. The 
 - There is no autonomous planning loop, memory DB, Gmail OAuth, browser automation, or meaningful model quality assessment yet.
 - Never commit personal data, `.env`, OAuth tokens, model weights, benchmark results or real inbox contents.
 - Repository access and publishing to GitHub are separate actions; this ZIP has **not** been published.
+
+## V0.2 bounded AI controller (experimental)
+
+This version adds `GET /agent/status` and `POST /agent/run`. The latter calls **a
+locally running** `llama-server` on `127.0.0.1:9931` and requests a
+schema-constrained JSON decision. The model may only choose between answering,
+listing prototype tools, or triggering the **fictional funding demo**. It cannot
+supply arbitrary tool arguments, filenames, recipients, URLs or approvals.
+The controller validates the decision independently of the model grammar.
+
+Without a local model server, `/agent/status` returns `connected: false` and
+`/agent/run` returns HTTP 503. **This is expected on the 8 GB development laptop**
+and is not a failed unit test. The scripted backend is test-only; it does not
+pretend to be an AI.
+
+To test controller logic without a GPU:
+
+```powershell
+py -m unittest discover -s tests -v
+```
+
+When the CUDA-enabled llama-server is available on the friend's machine, run
+it with `--jinja --host 127.0.0.1 --port 9931` and the chosen model. Then
+start FastAPI and use `/docs` to try `/agent/status` followed by `/agent/run`.
+Actual model compatibility and accuracy remain **unverified** until Phase 0.
+
+**Safety notice:** AEGIS is not currently suitable for public deployment,
+real funder research, processing private email, or granting arbitrary tool access.
