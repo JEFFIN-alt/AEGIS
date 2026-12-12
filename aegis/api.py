@@ -1,4 +1,4 @@
-"""Lightweight API; model integration and real browsing will come later."""
+"""AEGIS local-only development API. Do not expose publicly."""
 import os
 from pathlib import Path
 from fastapi import FastAPI, HTTPException
@@ -6,31 +6,38 @@ from pydantic import BaseModel, Field
 from .brain import BrainError, LlamaServerBackend, run_once
 from .funding import build_registry, run_offline_demo
 from .guardian import Policy
+from .research import ResearchError, fetch_and_store, verify_quote
 
-app = FastAPI(title="AEGIS", version="0.2.0-dev",
-              description="Offline-safe, deterministic tool-layer prototype")
+app = FastAPI(title="AEGIS", version="0.3.0-dev",
+              description="Local-first tool prototype; research retrieval is user-invoked")
 ROOT = Path(__file__).resolve().parents[1]
 
+
 def workspace() -> Path:
-    return Path(os.getenv("AEGIS_WORKSPACE", str(ROOT / 'workspace')))
+    return Path(os.getenv("AEGIS_WORKSPACE", str(ROOT / "workspace")))
 
-@app.get('/health')
+
+@app.get("/health")
 def health():
-    return {"status": "ok", "mode": "offline_stub", "model_loaded": False}
+    return {"status": "ok", "mode": "local_development", "model_loaded": False, "research_enabled": True}
 
-@app.get('/tools')
+
+@app.get("/tools")
 def tools():
+    # Research endpoints are explicit user actions, not model-callable tools yet.
     return {"tools": build_registry(Policy(workspace())).describe()}
 
-@app.post('/demo/funding')
+
+@app.post("/demo/funding")
 def demo_funding():
-    return run_offline_demo(workspace(), ROOT / 'fixtures' / 'synthetic_funders.json')
+    return run_offline_demo(workspace(), ROOT / "fixtures" / "synthetic_funders.json")
 
 
 class AgentRequest(BaseModel):
     prompt: str = Field(min_length=1, max_length=2000)
 
-@app.get('/agent/status')
+
+@app.get("/agent/status")
 def agent_status():
     backend = LlamaServerBackend()
     try:
@@ -39,13 +46,40 @@ def agent_status():
     except BrainError:
         return {"connected": False, "model": None, "mode": "local_llama_server"}
 
-@app.post('/agent/run')
+
+@app.post("/agent/run")
 def agent_run(request: AgentRequest):
     backend = LlamaServerBackend()
     try:
         return run_once(request.prompt, backend, workspace(),
-                        ROOT / 'fixtures' / 'synthetic_funders.json')
+                        ROOT / "fixtures" / "synthetic_funders.json")
     except BrainError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+class FetchRequest(BaseModel):
+    url: str = Field(min_length=1, max_length=2048)
+
+
+class QuoteRequest(BaseModel):
+    source_id: str = Field(min_length=1, max_length=50)
+    quote: str = Field(min_length=12, max_length=1500)
+
+
+@app.post("/research/fetch")
+def research_fetch(request: FetchRequest):
+    """Explicit developer-supplied HTTPS URL; never automatically model-selected."""
+    try:
+        return fetch_and_store(request.url, workspace())
+    except ResearchError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/research/verify")
+def research_verify(request: QuoteRequest):
+    try:
+        return verify_quote(workspace(), request.source_id, request.quote)
+    except ResearchError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
