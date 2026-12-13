@@ -18,7 +18,8 @@ class Policy:
             return
         if risk == "write" and self.allow_writes:
             return
-        if risk == "external" and approved:
+        # Only trusted caller code supplies this flag. Even "deny" is truthy.
+        if risk == "external" and approved is True:
             return
         raise PermissionDenied(f"Operation of type {risk!r} is not authorized")
 

@@ -91,7 +91,7 @@ class TestModelSelectedResearch(unittest.TestCase):
 
     def test_new_api_route_and_request_validation(self):
         self.assertIn('/agent/research', {r.path for r in api.app.routes})
-        self.assertEqual(api.app.version, '0.4.0-dev')
+        self.assertEqual(api.app.version, '0.6.0-dev')
         request = api.AgentResearchRequest(prompt='Fetch provided site', url=self.url)
         self.assertEqual(request.url, self.url)
 

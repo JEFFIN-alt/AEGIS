@@ -4,11 +4,12 @@ Only 'answer', 'list_tools' or an explicitly fictional demonstration are allowed
 The model does not choose file paths, supply tool parameters, or authorize actions.
 """
 import json
+from http.client import HTTPException
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from .funding import build_registry, run_offline_demo
 from .guardian import Policy
@@ -38,6 +39,13 @@ SYSTEM_PROMPT = (
 
 class BrainError(RuntimeError):
     """Model or model-decision failure."""
+
+class InvalidModelResponse(BrainError):
+    """The local server responded, but its output could not be validated."""
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
 
 class Backend(Protocol):
     def decide(self, request: str) -> Any: ...
@@ -70,19 +78,28 @@ class LlamaServerBackend:
         req = Request(self.base + path, data=payload, method=method,
                       headers={"Content-Type": "application/json"})
         try:
-            with urlopen(req, timeout=self.timeout_s) as response:
-                result = json.loads(response.read(2_000_000).decode('utf-8'))
-        except (HTTPError, URLError, TimeoutError, OSError, ValueError, UnicodeError) as exc:
+            # Keep local model requests on loopback, including untrusted excerpts.
+            opener = build_opener(ProxyHandler({}), _NoRedirect)
+            with opener.open(req, timeout=self.timeout_s) as response:
+                raw = response.read(2_000_000)
+        except (HTTPError, URLError, HTTPException, TimeoutError, OSError, ValueError) as exc:
             raise BrainError(f"Local model request failed: {type(exc).__name__}") from exc
+        try:
+            result = json.loads(raw.decode('utf-8'))
+        except ValueError as exc:
+            raise InvalidModelResponse("Invalid model-server JSON") from exc
         if not isinstance(result, dict):
-            raise BrainError("Unexpected model-server response")
+            raise InvalidModelResponse("Unexpected model-server response")
         return result
 
     def model_id(self) -> str:
         response = self._request('/v1/models')
         models = response.get('data')
-        if not isinstance(models, list) or not models or not isinstance(models[0].get('id'), str):
+        if models == []:
             raise BrainError("No model is loaded on localhost")
+        if (not isinstance(models, list) or not isinstance(models[0], dict)
+                or not isinstance(models[0].get('id'), str) or not models[0]['id'].strip()):
+            raise InvalidModelResponse("Invalid local model list")
         return models[0]['id']
 
     def decide(self, request: str) -> Any:

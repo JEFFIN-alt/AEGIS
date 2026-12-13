@@ -2,14 +2,15 @@
 import os
 from pathlib import Path
 from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from .brain import BrainError, LlamaServerBackend, run_once
 from .funding import build_registry, run_offline_demo
-from .guardian import Policy
+from .research_report import QwenPassageSelector, research_report
+from .guardian import PermissionDenied, Policy
 from .research import ResearchError, fetch_and_store, verify_quote
 from .agent_research import LlamaResearchSelector, research_once
 
-app = FastAPI(title="AEGIS", version="0.4.0-dev",
+app = FastAPI(title="AEGIS", version="0.6.0-dev",
               description="Local-first tool prototype; research retrieval is user-invoked")
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -62,6 +63,24 @@ def agent_run(request: AgentRequest):
 
 class FetchRequest(BaseModel):
     url: str = Field(min_length=1, max_length=2048)
+
+
+class ReportRequest(FetchRequest):
+    model_config = ConfigDict(extra="forbid")
+    question: str = Field(min_length=1, max_length=600)
+    use_model: StrictBool = False
+
+
+@app.post("/research/report")
+def create_report(request: ReportRequest):
+    """The caller explicitly requests one URL and a new local report."""
+    try:
+        return research_report(request.url, request.question, Policy(workspace()), approved=True,
+                               selector=QwenPassageSelector() if request.use_model else None)
+    except ResearchError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except PermissionDenied as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
 
 
 class QuoteRequest(BaseModel):

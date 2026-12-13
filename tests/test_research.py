@@ -114,6 +114,21 @@ class TestResearchProvenance(unittest.TestCase):
         self.assertFalse(verify_quote(self.workspace, info["source_id"],
                                       "All organizations receive automatic funding")["quote_found"])
 
+    def test_literal_entities_survive_extraction_and_quote_verification(self):
+        literal = "Use &amp;amp; to display a literal entity in markup."
+        decoded = literal.replace("&amp;amp;", "&amp;")
+        for mime, body, expected in (("text/plain", literal, literal),
+                                     ("text/html", f"<p>{literal}</p>", decoded)):
+            with self.subTest(mime=mime), \
+                    patch("aegis.research._resolve_public_ip", return_value="8.8.8.8"), \
+                    patch("aegis.research._download", return_value=(mime, body.encode())):
+                source = fetch_and_store(self.page.url, self.workspace)
+                sid = source["source_id"]
+                self.assertTrue(verify_quote(self.workspace, sid, source["preview"])["quote_found"])
+                self.assertEqual(source["preview"], expected)
+                altered = expected.replace("&amp;", "&")
+                self.assertFalse(verify_quote(self.workspace, sid, altered)["quote_found"])
+
     def test_unknown_source_rejected(self):
         with self.assertRaises(ResearchError):
             verify_quote(self.workspace, "src_" + "a" * 32, "Fake citation quote text")
