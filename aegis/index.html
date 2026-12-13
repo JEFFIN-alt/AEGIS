@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AEGIS · Local workspace</title>
+<style>
+*{box-sizing:border-box}
+:root{font:16px/1.55 "Segoe UI",system-ui,sans-serif;color:#192f34;background:#f4f6f5;--teal:#09685f;--line:#d7e2df}
+body{margin:0}
+header,nav,.row,.brand{display:flex;gap:12px;align-items:center}
+header{padding:16px 5%;background:white;border-bottom:1px solid var(--line);justify-content:space-between}
+.brand{letter-spacing:2px;font-size:18px}
+svg{width:32px;height:34px}
+small,.muted{color:#53696c;font-size:14px}
+button,input,textarea,select{font:inherit;color:inherit;border:1px solid var(--line);border-radius:9px;padding:10px 14px;background:white}
+button,select{cursor:pointer}
+button{font-weight:600;font-size:14px}
+button:hover{background:#edf6f3}
+button.active,button[type=submit]{background:var(--teal);color:white;border-color:var(--teal)}
+button:disabled{opacity:.55;cursor:wait}
+:focus-visible{outline:3px solid #60b9ac;outline-offset:2px}
+main{width:min(880px,94%);margin:30px auto}
+.row{justify-content:space-between;flex-wrap:wrap}
+h1,h2,p{margin:0}
+h1{font-size:26px;letter-spacing:-.6px}
+h2{font-size:19px;margin-bottom:10px}
+.panel{background:white;border:1px solid var(--line);border-radius:16px;margin-top:16px;padding:22px;box-shadow:0 4px 12px #153b3205}
+#log{height:clamp(235px,calc(100dvh - 465px),600px);overflow:auto;padding:4px}
+.entry{margin:0 0 18px;white-space:pre-wrap;overflow-wrap:anywhere;max-width:85%}
+.entry b{display:block;font-size:13px;color:var(--teal);margin-bottom:4px}
+.mine{background:#eef4f3;border-radius:14px;padding:10px 16px;margin-left:auto;width:fit-content}
+#compose{border-top:1px solid var(--line);padding-top:14px}
+textarea,input{width:100%;resize:vertical;display:block;margin:6px 0 12px}
+label,summary{font-weight:600;font-size:14px}
+summary{cursor:pointer;margin:10px 0}
+.output{white-space:pre-wrap;overflow-wrap:anywhere;max-height:38vh;overflow:auto;color:var(--teal)}
+.output:not(:empty){padding:14px;background:#eef6f4;border-radius:8px;margin-top:14px}
+footer{font-size:13px;color:#53696c;text-align:center;margin-top:16px}
+@media(max-width:550px){header{padding:12px}header small{display:none}main{margin:16px auto}.panel{padding:14px}nav{gap:4px}h1{font-size:22px}.entry{max-width:96%}}
+</style>
+<script src="/ui.js" defer></script>
+</head>
+<body>
+<header>
+<b class="brand"><svg viewBox="0 0 32 34" aria-hidden="true"><path fill="#09685f" d="M16 0 31 6v9q0 11-15 19Q1 26 1 15V6z"/><path stroke="white" stroke-width="2.5" fill="none" d="m9 22 7-15 7 15m-11-5h8"/></svg>AEGIS</b>
+<nav aria-label="Workspace"><button id="showChat" class="active" aria-pressed="true">Chat</button><button id="showStudio" aria-pressed="false">Studio</button></nav>
+<small>Local workspace</small>
+</header>
+<main>
+<section id="chat">
+<div class="row"><h1>Conversation</h1><button id="clear">Clear chat</button></div>
+<div class="panel">
+<div id="log" role="log" aria-label="Conversation"></div>
+<form id="compose">
+<textarea id="prompt" required maxlength="2000" rows="3" aria-label="Message" placeholder="Ask a question or type /help"></textarea>
+<div class="row"><small>Enter to send · Shift + Enter for a new line</small><button type="submit">Send message</button></div>
+</form>
+</div>
+<footer>Text only · No actions or approvals · Up to two recent exchanges used for context · Reload to forget</footer>
+</section>
+<section id="studio" hidden>
+<h1>Document studio</h1>
+<p class="muted">Only files in your configured workspace. Documents stay out of chat.</p>
+<form id="reader" class="panel">
+<h2>Read a PDF</h2>
+<label for="filename">Workspace filename</label>
+<input id="filename" required maxlength="120" placeholder="notes.pdf" autocomplete="off">
+<div class="row"><small>Text layer only · 5 MiB · 40 pages · No OCR</small><button type="submit">Read PDF</button></div>
+<div id="extracted" class="output" role="status"></div>
+</form>
+<form id="writer" class="panel">
+<h2>Create a document</h2>
+<label for="title">Title</label><input id="title" required maxlength="120">
+<label for="body">Your text</label><textarea id="body" required maxlength="12000" rows="5"></textarea>
+<details><summary>Attach a saved research excerpt</summary>
+<label for="source">Source ID</label><input id="source" placeholder="src_…" maxlength="36">
+<label for="quote">Exact excerpt from the research report</label><textarea id="quote" maxlength="1500" rows="2"></textarea>
+</details>
+<div class="row"><select id="format" aria-label="Output format"><option value="pdf">PDF</option><option value="docx">DOCX</option></select>
+<button type="submit">Save new document</button></div>
+<div id="saved" class="output" role="status"></div>
+</form>
+<footer>Exports use your text as supplied. Excerpt matches establish provenance only.</footer>
+</section>
+</main>
+</body></html>
