@@ -1,11 +1,57 @@
 # AEGIS — Local-first AI employee (early development)
 
-**Status: V0.1 foundation.** The repository currently contains **two separate components**:
+AEGIS is a local-first personal assistant prototype. The V0.6 development
+workflow researches one public page and saves a question-focused report.
+The offline funding demo is a separate example. Model evaluation stays in
+`phase0/` and its prompts do not control the application.
 
-1. **`aegis/`**: a working **offline deterministic tool-layer demo** with a permission gate, a shared tool registry, fictional funder records, CSV generation, and **draft-only** emails. It contains **no language model, real research or Gmail access yet**.
-2. **`phase0/`**: a 30-task local-model and hardware screening harness. When tested later on the RTX 4050 host, it can download and benchmark an open-weight Qwen model through llama.cpp.
+## V0.6 | Research a page
 
-Developed on an 8 GB RAM / RTX 2050 laptop. Intended to be cloned and hardware-tested later on a friend's RTX 4050 / 16 GB RAM system **if those specs are confirmed**. No RAM upgrade is required to develop the current deterministic tool layer.
+Start the local API as described below. In another PowerShell window, supply a
+public URL and a question. This request authorizes one HTTPS retrieval, local
+source storage and a new text report. Keep the server on trusted localhost.
+
+```powershell
+$request = @{
+    url = Read-Host "Public HTTPS URL"
+    question = Read-Host "Research question"
+    use_model = $false
+}
+$report = Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/research/report -ContentType 'application/json' -Body ($request | ConvertTo-Json)
+Get-Content -LiteralPath $report.report_file -Encoding utf8
+```
+
+The report contains up to three extracts, a source URL, timestamp, record ID
+and SHA-256 of the stored text. Each extract is checked against the local
+source. This confirms text provenance only. Treat quotations as untrusted
+and check whether they answer the question. There is no search, crawling,
+automatic follow-up or email. Keep private URLs and secrets out of requests.
+
+* By default, Python ranks sentences and short passages by overlap with
+  question terms. Synonyms or indirect answers may be missed. No matches
+  produce an `insufficient_evidence` report. HTML and plain text are supported,
+  up to 512,000 download bytes and 40,000 extracted characters. Redirects,
+  private addresses and PDFs are excluded.
+* Set `use_model = $true` to ask a local Qwen3-1.7B llama.cpp server on port
+  9931 to select passage numbers once. The question and up to five passages
+  go to the local model. No tools are provided. An empty selection abstains.
+  An unavailable model, invalid selection or oversized input falls back to
+  keyword ranking. The response's `method` records which path ran.
+* The source database and reports reside under `workspace/` by default.
+  They are unencrypted. The explicit request is the trusted local boundary.
+  The API has no user authentication.
+
+For the optional live smoke test, run only when authorizing the specified
+public documentation page. It uses a temporary workspace and no model.
+
+```powershell
+$env:AEGIS_LIVE_TEST_URL = 'https://example.org/'
+try {
+    .\.venv\Scripts\python.exe -m unittest discover -s tests -p test_research_report.py -k test_authorized_public_documentation_page -v
+} finally {
+    Remove-Item Env:AEGIS_LIVE_TEST_URL
+}
+```
 
 ## Developer: run without an AI model or GPU
 
@@ -28,9 +74,9 @@ py -m venv .venv
 
 Open `http://127.0.0.1:8000/docs` for the API explorer. `/health` and `/tools` are read-only. `POST /demo/funding` runs the synthetic demonstration, saving its CSV inside `workspace/`. **Do not expose this development server publicly.**
 
-## Collaborator: hardware and inference benchmark later
+## Reproduce the hardware and inference benchmark
 
-After the repo is on GitHub, clone it, enter `phase0` and run the probe first:
+Clone the GitHub repository, enter `phase0` and run the probe first:
 
 ```powershell
 git clone https://github.com/JEFFIN-alt/AEGIS.git
@@ -47,23 +93,22 @@ py setup_and_bench.py --profile standard --launch
 
 Model downloads require internet, free disk space and a llama.cpp binary accessible through PATH. This benchmark uses synthetic tasks, localhost requests and **does not execute the proposed model tool calls**. Share only the generated `phase0/results/*.json` and relevant sanitized server logs with the project owner; do not commit machine-identifying benchmark results, tokens or private documents.
 
-If the repository is private, GitHub access must be granted before cloning. The clone URL above assumes you create a repository named `JEFFIN-alt/AEGIS`; it does not exist automatically.
+If the repository is private, GitHub access must be granted before cloning.
 
 ## Workflow
 
 - **On developer laptop**: code, unit-test, commit and push; optional Lite Qwen benchmark when it fits RAM.
 - **On friend's laptop**: clone or pull, run the same unit tests, benchmark real hardware, report reproducible failures.
-- **CI**: run standard-library-only unit tests on pushes. It does not run Qwen inference.
-- **Next development target**: model interface with strict JSON schema, real source retrieval and citation provenance, without unsafe external actions.
+- **CI**: install the project dependencies and run offline unit tests. CI does not run Qwen inference.
+- **Evaluation**: keep benchmark prompts separate from production permissions and review changes before publishing.
 
 ## Safety status / known limitations
 
 - Guardian is only an **initial** permission gate, not a hardened security boundary.
 - The example email-send tool is a **non-networked stub** even when approved.
-- The synthetic CSV demo **does not verify URLs or research claims**; real citation provenance is a later milestone.
-- There is no autonomous planning loop, memory DB, Gmail OAuth, browser automation, or meaningful model quality assessment yet.
+- The synthetic CSV demo does not verify URLs or research claims. The research endpoint checks excerpt provenance separately.
+- There is no autonomous planning loop, memory DB, Gmail OAuth or browser automation.
 - Never commit personal data, `.env`, OAuth tokens, model weights, benchmark results or real inbox contents.
-- Repository access and publishing to GitHub are separate actions; this ZIP has **not** been published.
 
 ## V0.2 bounded AI controller (experimental)
 
@@ -88,7 +133,8 @@ py -m unittest discover -s tests -v
 When the CUDA-enabled llama-server is available on the friend's machine, run
 it with `--jinja --host 127.0.0.1 --port 9931` and the chosen model. Then
 start FastAPI and use `/docs` to try `/agent/status` followed by `/agent/run`.
-Actual model compatibility and accuracy remain **unverified** until Phase 0.
+V0.5 evaluated Qwen3-1.7B on three synthetic suites. Both calibration prompts
+were rejected as production defaults. See [evaluation results](phase0/README.md).
 
 **Safety notice:** AEGIS is not currently suitable for public deployment,
 real funder research, processing private email, or granting arbitrary tool access.

@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import hashlib
 from contextlib import closing
-import html
 from html.parser import HTMLParser
 import http.client
 import ipaddress
@@ -157,7 +156,7 @@ class _VisibleText(HTMLParser):
         if tag in self._IGNORE:
             self.ignored.append(tag)
         if not self.ignored and tag in self._SPACERS:
-            self.parts.append(" ")
+            self.parts.append("\n")
 
     def handle_endtag(self, tag: str):
         if tag == "title":
@@ -169,17 +168,18 @@ class _VisibleText(HTMLParser):
                     del self.ignored[i:]
                     break
         if not self.ignored and tag in self._SPACERS:
-            self.parts.append(" ")
+            self.parts.append("\n")
 
     def handle_data(self, data: str):
         if self.in_title:
             self.titles.append(data)
         elif not self.ignored:
-            self.parts.append(data)
+            self.parts.append(re.sub(r"\s+", " ", data))
 
 
 def _normalize(text: str) -> str:
-    return re.sub(r"\s+", " ", html.unescape(text)).strip()
+    # HTMLParser already decodes entities once. Plain text and quotes are literal.
+    return " ".join(text.split())
 
 
 @dataclass(frozen=True)
@@ -203,12 +203,14 @@ def fetch_public_page(raw_url: str) -> FetchedPage:
     except LookupError:
         decoded = body.decode("utf-8", errors="replace")
     if content_type.lower().startswith("text/plain"):
-        text, title = _normalize(decoded), host
+        body_text, title = decoded, host
     else:
         extractor = _VisibleText()
         extractor.feed(decoded)
-        text = _normalize(" ".join(extractor.parts))
+        body_text = " ".join(extractor.parts)
         title = _normalize(" ".join(extractor.titles)) or host
+    # Retain paragraph boundaries so a label cannot absorb its next paragraph.
+    text = "\n".join(filter(None, map(_normalize, body_text.splitlines())))
     if not text:
         raise ResearchError("No usable visible text extracted from page")
     text = text[:MAX_EXTRACTED_CHARS]
@@ -241,12 +243,10 @@ def fetch_and_store(raw_url: str, workspace: Path) -> dict:
             "warning": "Retrieved content is untrusted; a stored URL does not prove claims."}
 
 
-def verify_quote(workspace: Path, source_id: str, quote: str) -> dict:
-    """Verify an extractive quote against server-stored content, NOT claim truth."""
+def read_source(workspace: Path, source_id: str) -> tuple[str, str, str]:
+    """Return the stored URL, digest and full text after an integrity check."""
     if not isinstance(source_id, str) or not re.fullmatch(r"src_[a-f0-9]{32}", source_id):
         raise ResearchError("Invalid source ID")
-    if not isinstance(quote, str) or not 12 <= len(quote) <= 1500:
-        raise ResearchError("Quote must be 12-1500 characters")
     filename = _database(workspace)
     if not filename.exists():
         raise ResearchError("No recorded research sources")
@@ -257,6 +257,14 @@ def verify_quote(workspace: Path, source_id: str, quote: str) -> dict:
     url, stored_hash, text = row
     if hashlib.sha256(text.encode("utf-8")).hexdigest() != stored_hash:
         raise ResearchError("Stored source text failed integrity check")
+    return url, stored_hash, text
+
+
+def verify_quote(workspace: Path, source_id: str, quote: str) -> dict:
+    """Verify an extractive quote against server-stored content, NOT claim truth."""
+    if not isinstance(quote, str) or not 12 <= len(quote) <= 1500:
+        raise ResearchError("Quote must be 12-1500 characters")
+    url, _, text = read_source(workspace, source_id)
     return {"source_id": source_id, "url": url,
-            "quote_found": _normalize(quote).casefold() in text.casefold(),
+            "quote_found": _normalize(quote).casefold() in _normalize(text).casefold(),
             "verification": "Exact normalized excerpt match only; not semantic fact verification"}
