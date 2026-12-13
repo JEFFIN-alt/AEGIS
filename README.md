@@ -5,6 +5,45 @@ workflow researches one public page and saves a question-focused report.
 The offline funding demo is a separate example. Model evaluation stays in
 `phase0/` and its prompts do not control the application.
 
+## Local chat
+
+From the repository in PowerShell, start the existing FastAPI app on loopback.
+
+```powershell
+py -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m uvicorn aegis.api:app --host 127.0.0.1 --port 8000 --no-proxy-headers
+```
+
+Open http://127.0.0.1:8000/ and type `/help` for offline capabilities. With a
+local llama.cpp server on port 9931, ask a question and try a follow-up.
+The browser shows the conversation until cleared or reloaded. Chat keeps
+up to two complete prior exchanges that fit with the question in a
+3,000-byte UTF-8 context before formatting for llama.cpp. Each user and
+assistant turn has its own role. Older turns may be missing, and the model
+can still mistake its own suggestions for user statements. Check important
+attributions against the original messages.
+Chat has no tool execution or approval path. Keep this unauthenticated
+server on a trusted machine. Do not expose it through a proxy or tunnel.
+
+## STUDIO | Local documents
+
+Select Studio at the same address. No model is required.
+
+* Place a PDF directly in `workspace/` (or the directory configured by
+  `AEGIS_WORKSPACE`). Type its filename, e.g. `notes.pdf`, and press Read PDF.
+  Use only trusted files. The parser runs in-process. Limits are 5 MiB,
+  40 pages and 60,000 extracted characters. Empty pages are flagged.
+  Scanned images need OCR, which is unavailable. Encrypted PDFs are unsupported.
+* Supply a title and plain text (up to 12,000 characters and 200 lines),
+  choose PDF or DOCX and save. Each save creates a new workspace file.
+  PDF uses Western European fonts. Choose DOCX for other scripts.
+* To include saved research evidence, enter the source ID and one exact
+  excerpt from the report below. Studio checks the stored text hash and
+  matches the excerpt with whitespace normalized. It includes the URL,
+  source ID and hash. The body is your own text. Check its accuracy and
+  the relevance of the excerpt yourself.
+
 ## V0.6 | Research a page
 
 Start the local API as described below. In another PowerShell window, supply a
@@ -55,22 +94,14 @@ try {
 
 ## Developer: run without an AI model or GPU
 
-Requires **Python 3.10+** and Git. In PowerShell, inside this repository:
+Requires **Python 3.10+** and Git. After installing requirements as above:
 
 ```powershell
-py -m unittest discover -s tests -v
-py -m aegis
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+.\.venv\Scripts\python.exe -m aegis
 ```
 
 The offline demo creates `workspace/funders_demo.csv` using **fictional source URLs and fictional organizations**, and prints **draft-only** emails. There is no internet access, Gmail token, model download, or sending capability. Never use its fictional funder list for real outreach.
-
-To run the small optional HTTP service:
-
-```powershell
-py -m venv .venv
-.venv\Scripts\python.exe -m pip install -r requirements.txt
-.venv\Scripts\python.exe -m uvicorn aegis.api:app --host 127.0.0.1 --port 8000
-```
 
 Open `http://127.0.0.1:8000/docs` for the API explorer. `/health` and `/tools` are read-only. `POST /demo/funding` runs the synthetic demonstration, saving its CSV inside `workspace/`. **Do not expose this development server publicly.**
 
@@ -127,7 +158,7 @@ pretend to be an AI.
 To test controller logic without a GPU:
 
 ```powershell
-py -m unittest discover -s tests -v
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
 When the CUDA-enabled llama-server is available on the friend's machine, run

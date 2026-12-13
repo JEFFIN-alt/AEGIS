@@ -1,9 +1,12 @@
 """AEGIS local-only development API. Do not expose publicly."""
 import os
+import re
 from pathlib import Path
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
-from .brain import BrainError, LlamaServerBackend, run_once
+from .brain import BrainError, InvalidModelResponse, LlamaServerBackend, chat_reply, run_once
+from . import studio
 from .funding import build_registry, run_offline_demo
 from .research_report import QwenPassageSelector, research_report
 from .guardian import PermissionDenied, Policy
@@ -126,3 +129,80 @@ def agent_research(request: AgentResearchRequest):
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+def _local_only(request: Request, response: Response):
+    host = request.headers.get("host", "").lower()
+    if (not request.client or request.client.host not in {"127.0.0.1", "::1"}
+            or not re.fullmatch(r"(localhost|127\.0\.0\.1|\[::1\])(:[0-9]{1,5})?", host)
+            or request.headers.get("origin", f"http://{host}") != f"http://{host}"
+            or request.headers.get("sec-fetch-site") not in {None, "none", "same-origin"}):
+        raise HTTPException(403, "Local requests only")
+    if request.method == "POST" and request.headers.get("content-type", "").split(";")[0].lower() != "application/json":
+        raise HTTPException(415, "Send JSON")
+    response.headers["Cache-Control"] = "no-store"
+
+
+LOCAL_ONLY = [Depends(_local_only)]
+
+
+@app.get("/", dependencies=LOCAL_ONLY, include_in_schema=False)
+def interface():
+    return FileResponse(Path(__file__).with_name("index.html"), headers={
+        "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; "
+                                   "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+        "Cache-Control": "no-store",
+    })
+
+
+@app.get("/ui.js", dependencies=LOCAL_ONLY, include_in_schema=False)
+def script():
+    return FileResponse(Path(__file__).with_name("ui.js"), media_type="text/javascript")
+
+
+class ChatTurn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    prompt: str = Field(min_length=1, max_length=2000)
+    message: str = Field(min_length=1, max_length=2000)
+
+
+class ChatRequest(AgentRequest):
+    model_config = ConfigDict(extra="forbid")
+    history: list[ChatTurn] = Field(default_factory=list, max_length=2)
+
+
+@app.post("/chat", dependencies=LOCAL_ONLY)
+def chat(request: ChatRequest):
+    try:
+        return chat_reply(request.prompt, [turn.model_dump() for turn in request.history],
+                          LlamaServerBackend(chat_only=True))
+    except InvalidModelResponse as exc:
+        raise HTTPException(502, "Invalid model reply. No action taken.") from exc
+    except BrainError as exc:
+        raise HTTPException(503, "Local model unavailable on port 9931. Help and Studio still work.") from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.post("/studio/read", dependencies=LOCAL_ONLY)
+def studio_read(request: studio.ReadRequest):
+    try:
+        return studio.read_pdf(Policy(workspace()), request.filename)
+    except PermissionDenied as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except studio.StudioError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(400, "Could not read workspace PDF") from exc
+
+
+@app.post("/studio/create", dependencies=LOCAL_ONLY)
+def studio_create(request: studio.CreateRequest):
+    try:
+        return studio.create_document(Policy(workspace()), request)
+    except PermissionDenied as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except (studio.StudioError, ResearchError) as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(400, "Could not create a workspace document") from exc
