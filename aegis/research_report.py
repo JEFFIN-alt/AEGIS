@@ -104,8 +104,14 @@ def _save(policy: Policy, source: dict, question: str, quotes: list[str], method
     lines.extend(f"[{i}] {quote}" for i, quote in enumerate(quotes, 1))
     if not quotes:
         lines.append("Insufficient evidence. No relevant excerpt was selected.")
-    with path.open("x", encoding="utf-8") as fp:
-        fp.write("\n".join(lines) + "\n")
+    try:
+        with path.open("x", encoding="utf-8") as fp:
+            fp.write("\n".join(lines) + "\n")
+    except FileExistsError as exc:
+        raise ResearchError(
+            f"A report for source {source['source_id']} already exists "
+            f"({path.name}). Fetch a new source to create a fresh report."
+        ) from exc
     return str(path)
 
 

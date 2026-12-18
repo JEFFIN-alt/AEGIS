@@ -169,3 +169,8 @@ were rejected as production defaults. See [evaluation results](phase0/README.md)
 
 **Safety notice:** AEGIS is not currently suitable for public deployment,
 real funder research, processing private email, or granting arbitrary tool access.
+
+## Additional notes
+
+- `/docs` loads Swagger UI assets from CDN. Use `Invoke-RestMethod` or `curl` if you need offline access to the API.
+- `/agent/run` can trigger the synthetic `offline_demo`, which writes `workspace/funders_demo.csv`. The data is fictional and the write is confined to the workspace.
