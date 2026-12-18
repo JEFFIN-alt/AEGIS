@@ -14,7 +14,7 @@ from aegis import api
 from aegis.brain import BrainError, LlamaServerBackend, ScriptedBackend
 from aegis.guardian import PermissionDenied, Policy
 from aegis.research import ResearchError, read_source, verify_quote
-from aegis.research_report import research_report
+from aegis.research_report import research_report, _save
 from tests.trace_passages import DIGEST, QUESTIONS, TEXT
 
 
@@ -233,6 +233,18 @@ class ReportTests(unittest.TestCase):
         with self.assertRaises(ResearchError):
             self.report(selector)
         self.assertFalse(list(self.root.glob("*.txt")))
+
+    def test_duplicate_report_file_raises_research_error(self):
+        source = {
+            "source_id": "src_" + "a" * 32,
+            "url": self.url,
+            "fetched_at": "2026-12-18T00:00:00+00:00",
+            "text_sha256": "0" * 64,
+        }
+        _save(self.policy, source, self.question, [self.fact], "keyword")
+        with self.assertRaises(ResearchError) as ctx:
+            _save(self.policy, source, self.question, [self.fact], "keyword")
+        self.assertIn("already exists", str(ctx.exception))
 
 
 @unittest.skipUnless(os.environ.get("AEGIS_LIVE_TEST_URL") == "https://example.org/",
