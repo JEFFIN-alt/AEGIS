@@ -22,3 +22,6 @@ results/
 secrets/
 credentials*.json
 *token*.json
+
+AEGIS_COMPLETE_REVIEW.md
+make_aegis_bundle.ps1
