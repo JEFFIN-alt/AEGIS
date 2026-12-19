@@ -19,8 +19,9 @@ from .brain import (
 )
 from . import studio
 from .funding import build_registry, run_offline_demo
-from .gui import observe_gui
+from .gui import GuiActionError, observe_gui
 from .agent_gui import LlamaGuiSelector, gui_plan_once
+from .gui_exec import LlamaGuiExecSelector, gui_action_once
 from .research_report import QwenPassageSelector, research_report
 from .guardian import PermissionDenied, Policy
 from .research import ResearchError, fetch_and_store, verify_quote
@@ -151,6 +152,39 @@ def agent_gui(request: GuiAgentRequest):
     """One bounded dry-run GUI planning step; never clicks or types."""
     try:
         return gui_plan_once(request.prompt, LlamaGuiSelector())
+    except BrainError as exc:
+        raise HTTPException(503, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, detail=str(exc)) from exc
+
+
+# ---------------------------------------------------------
+# AGENT GUI ACT (GUARDIAN-GATED, DRY-RUN BY DEFAULT)
+# ---------------------------------------------------------
+
+class GuiActRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    prompt: str = Field(min_length=1, max_length=2000)
+    dry_run: StrictBool = True
+    approved: StrictBool = False
+
+
+@app.post("/agent/gui/act", dependencies=LOCAL_ONLY)
+def agent_gui_act(request: GuiActRequest):
+    """Guardian-gated bounded GUI action. dry_run=True by default."""
+    try:
+        return gui_action_once(
+            request.prompt,
+            LlamaGuiExecSelector(),
+            workspace(),
+            approved=request.approved,
+            dry_run=request.dry_run,
+        )
+    except PermissionDenied as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except GuiActionError as exc:
+        raise HTTPException(422, str(exc)) from exc
     except BrainError as exc:
         raise HTTPException(503, detail=str(exc)) from exc
     except ValueError as exc:
