@@ -5,11 +5,12 @@ import json
 import os
 import re
 import tomllib
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from aegis.appdata import reports_dir
+from aegis.appdata import get_app_data_dir, reports_dir
 from aegis.commands import run_command
 from aegis.guardian import Policy
 from aegis.guardian_v2 import GuardianV2
@@ -127,6 +128,41 @@ def scan_docs(root: Path) -> dict:
     }
     status = "warning" if not title or placeholders or not data else "ok"
     return finding("docs", status, evidence, "README sanity check")
+
+
+def scan_license(root: Path) -> dict:
+    candidates = sorted(
+        p for p in root.iterdir()
+        if p.is_file() and p.name.lower().startswith("license")
+    )
+    if not candidates:
+        return finding("license", "missing", {"license_detected": None, "license_file": None},
+                       "LICENSE file not found")
+    path = candidates[0]
+    data = path.read_bytes()[:MAX_READ_BYTES]
+    text = data.decode("utf-8", errors="replace").lower()
+    name = path.name
+    detected = None
+    combined = (name + " " + text).lower()
+    if "apache" in combined and "license" in combined:
+        detected = "Apache-2.0"
+    elif "bsd" in combined:
+        detected = "BSD"
+    elif "gnu general public license" in combined:
+        if "version 3" in combined or " GPLv3 " in (" " + combined + " "):
+            detected = "GPL-3.0"
+        else:
+            detected = "GPL-2.0"
+    elif "mit license" in combined or "permission is hereby granted" in combined:
+        detected = "MIT"
+    evidence = {
+        "license_detected": detected,
+        "license_file": path.name,
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "bytes": len(data),
+    }
+    return finding("license", "ok" if detected else "warning", evidence,
+                   "License indication detected; advisory only")
 
 
 def scan_dependencies(root: Path) -> dict:
@@ -351,8 +387,30 @@ def write_project_health_report(
     target = reports_dir(workspace_id, task_id)
     txt_path = target / filename_txt
     json_path = target / filename_json
-    txt_path.write_text(txt_content, encoding="utf-8")
-    json_path.write_text(json_content, encoding="utf-8")
+    def atomic_replace(path: Path, content: str) -> None:
+        target_dir = path.parent.resolve()
+        expected_dir = reports_dir(workspace_id, task_id).resolve()
+        if target_dir != expected_dir:
+            raise ValueError("Report target escapes app-data reports directory")
+        if path.exists():
+            actual = hashlib.sha256(path.read_bytes()).hexdigest()
+            expected = txt_sha256 if path == txt_path else json_sha256
+            if actual == expected:
+                return
+        temp = target_dir / f".{path.name}.{uuid.uuid4().hex}.tmp"
+        temp.write_bytes(content.encode("utf-8"))
+        try:
+            os.replace(temp, path)
+        finally:
+            if temp.exists():
+                temp.unlink()
+    atomic_replace(txt_path, txt_content)
+    atomic_replace(json_path, json_content)
+    from aegis.verify import verify_file_exists, verify_file_sha256
+    if not verify_file_exists(txt_path).verified or not verify_file_sha256(txt_path, txt_sha256).verified:
+        raise ValueError("Text report verification failed")
+    if not verify_file_exists(json_path).verified or not verify_file_sha256(json_path, json_sha256).verified:
+        raise ValueError("JSON report verification failed")
     return {
         "txt_path": str(txt_path),
         "json_path": str(json_path),
@@ -375,6 +433,7 @@ def start_project_health(
     steps = (
         ("structure_scan", "structure_scan"),
         ("docs_scan", "docs_scan"),
+        ("license_scan", "license_scan"),
         ("deps_scan", "deps_scan"),
         ("ci_scan", "ci_scan"),
         ("test_discovery", "test_discovery"),
@@ -389,6 +448,7 @@ def start_project_health(
     findings = [
         scan_structure(root),
         scan_docs(root),
+        scan_license(root),
         scan_dependencies(root),
         scan_ci(root),
         scan_tests(root),
@@ -399,7 +459,7 @@ def start_project_health(
     for item in findings:
         step_id = {
             "structure": "structure_scan", "docs": "docs_scan", "dependencies": "deps_scan",
-            "ci": "ci_scan", "tests": "test_discovery", "large_files": "large_files_scan",
+            "license": "license_scan", "ci": "ci_scan", "tests": "test_discovery", "large_files": "large_files_scan",
             "secrets": "secret_scan", "git": "git_metadata",
         }[item["check"]]
         engine.mark_step_running(task.id, step_id)
@@ -420,7 +480,10 @@ def start_project_health(
         "json_bytes": len(js.encode()),
     }
     proposal = guardian.propose(task.id, "write_report", workspace_id, REPORT_WRITE_SPEC, args)
-    PROJECT_HEALTH_REPORTS[task.id] = (txt, js)
+    staging = get_app_data_dir() / "staging" / workspace_id / task.id
+    staging.mkdir(parents=True, exist_ok=True)
+    (staging / args["filename_txt"]).write_bytes(txt.encode("utf-8"))
+    (staging / args["filename_json"]).write_bytes(js.encode("utf-8"))
     engine.store.transition_task(task.id, "awaiting_approval")
     return {"task": engine.store.get_task(task.id), "proposal": proposal,
             "read_findings_summary": [{"check": f["check"], "status": f["status"]} for f in findings],

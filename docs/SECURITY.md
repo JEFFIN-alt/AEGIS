@@ -118,6 +118,8 @@ never matched text.
 
 Reports are written under application data only through the approval-gated
 `report.write` tool. Test discovery never invokes project test runners.
+Staging and final reports are bounded and verified; final writes are atomic
+and matching retries are treated idempotently.
 
 ## 7. Data classes and provider policy
 

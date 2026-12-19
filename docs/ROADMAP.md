@@ -58,7 +58,8 @@ not yet hardened.
 
 ## Phase 5 — Project Health Report
 
-**Status:** Implemented/pending verification.
+**Status:** Implemented; hardening in progress for restart-safe staging,
+atomic verified writes, and replay-safe proposal execution.
 
 - fixed read-only deterministic Python workflow;
 - structure, README, LICENSE, dependencies, CI, test detection;

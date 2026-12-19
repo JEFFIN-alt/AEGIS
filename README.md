@@ -20,6 +20,9 @@ Reports are stored under AEGIS application data.
 Test files are detected but never executed; project test execution requires a
 separate approved isolated subsystem.
 
+Project Health reports use restart-safe application-data staging and atomic,
+SHA-256-verified writes. Re-executing matching report output is idempotent.
+
 ## Architecture and roadmap
 
 - [Architecture](docs/ARCHITECTURE.md)

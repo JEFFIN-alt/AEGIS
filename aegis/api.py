@@ -34,11 +34,11 @@ from .registry import ToolRegistry
 from .tasks.engine import TaskEngine
 from .workspaces import list_workspaces, resolve_workspace
 from .workflows.project_health import (
-    PROJECT_HEALTH_REPORTS,
     REPORT_WRITE_SPEC,
     start_project_health,
     write_project_health_report,
 )
+from .appdata import get_app_data_dir
 from .verify import verify_file_exists, verify_file_sha256
 
 
@@ -715,10 +715,13 @@ def execute_proposal(proposal_id: str):
             proposal_id, proposal.args,
             proposal.workspace_id or "default", REPORT_WRITE_SPEC
         )
-        txt_json = PROJECT_HEALTH_REPORTS.get(proposal.task_id)
-        if txt_json is None:
-            raise HTTPException(409, "Report content unavailable")
-        txt, js = txt_json
+        staging = get_app_data_dir() / "staging" / proposal.workspace_id / proposal.task_id
+        txt_path_stage = staging / proposal.args["filename_txt"]
+        json_path_stage = staging / proposal.args["filename_json"]
+        if not txt_path_stage.is_file() or not json_path_stage.is_file():
+            raise HTTPException(409, "Report staging unavailable")
+        txt = txt_path_stage.read_bytes().decode("utf-8")
+        js = json_path_stage.read_bytes().decode("utf-8")
         registry = ToolRegistry(Policy(workspace()))
         registry.register_typed(
             REPORT_WRITE_SPEC,

@@ -270,3 +270,8 @@ Deterministic checks cover structure, documentation, dependencies, CI, test
 detection, large files, secret-pattern locations, and allowlisted Git metadata.
 Test detection is not test execution. Report evidence is bounded and excludes
 raw private document/secret contents. No model or provider is used.
+
+Project Health report text/JSON is staged under application data so task
+creation and approval/execution may survive process restarts. Report writes
+use temp-file replacement and SHA-256/size verification. Existing matching
+output is treated as an idempotent success.
