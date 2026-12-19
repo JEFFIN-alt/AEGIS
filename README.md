@@ -5,6 +5,9 @@ workflow researches one public page and saves a question-focused report.
 The offline funding demo is a separate example. Model evaluation stays in
 `phase0/` and its prompts do not control the application.
 
+Experimental GUI observation and bounded action endpoints were added for
+Windows; see the GUI section below. They are not production-ready.
+
 ## Local chat
 
 From the repository in PowerShell, start the existing FastAPI app on loopback.
@@ -25,6 +28,21 @@ can still mistake its own suggestions for user statements. Check important
 attributions against the original messages.
 Chat has no tool execution or approval path. Keep this unauthenticated
 server on a trusted machine. Do not expose it through a proxy or tunnel.
+
+### Starting the local Qwen3 inference server (WSL2 + Windows)
+
+Running AEGIS alone does not start the model server. Both must run for local chat.
+
+In Ubuntu WSL2 (`wsl` from PowerShell):
+
+```bash
+cd ~/aegis-llama
+export CUDA_LIB_BASE="$HOME/prometheus/.venv/lib/python3.12/site-packages/nvidia"
+export LD_LIBRARY_PATH="$PWD/llama-b13170:$CUDA_LIB_BASE/cuda_runtime/lib:$CUDA_LIB_BASE/cublas/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+./llama-b13170/llama-server -hf ggml-org/Qwen3-1.7B-GGUF:Q4_K_M -c 4096 -ctk q8_0 -ctv q8_0 -ngl 99 --parallel 1 --jinja --host 127.0.0.1 --port 9931
+```
+
+Keep that terminal open. Then start AEGIS in a separate Windows PowerShell terminal.
 
 ## STUDIO | Local documents
 
@@ -92,9 +110,35 @@ try {
 }
 ```
 
+## GUI observation and bounded actions (experimental, Windows-only)
+
+These endpoints are experimental and Windows-only. On non-Windows platforms,
+`/gui/observe` returns `available: false`, and `/agent/gui` and `/agent/gui/act`
+decline without calling a model.
+
+* `GET /gui/observe` — read-only foreground/top-level window metadata (titles,
+  class names, PIDs, screen size). No screenshots, no clicks, no typing.
+  Works without a model.
+* `POST /agent/gui` — dry-run GUI planning. A local llama.cpp server on port
+  9931 chooses among `observe_only`, `suggest_focus_window`, or `decline`.
+  `suggest_focus_window` must match an observed window title (case-insensitive).
+  The model cannot supply coordinates, code, URLs, or approvals. Always returns
+  `dry_run: true` and `executed: false`.
+* `POST /agent/gui/act` — bounded GUI action execution. Accepts `focus_window`,
+  `type_text` (≤200 printable characters), `press_key` (allowlist: enter, tab,
+  escape, backspace, delete, arrow keys, home, end, pageup, pagedown), or
+  `decline`. `dry_run` defaults to `true`; side effects occur only with both
+  `dry_run: false` and `approved: true` in the request.
+
+**Known limitation (to be addressed in a later milestone):** `/agent/gui/act`
+currently accepts `approved` inline in the request body. This is a transitional
+design; a separate proposal/approval flow will replace it. Do not treat the
+inline `approved` field as durable authorization.
+
 ## Developer: run without an AI model or GPU
 
-Requires **Python 3.10+** and Git. After installing requirements as above:
+Requires **Python 3.11+** and Git. Tested in CI on 3.11 and 3.12; local
+development uses 3.12. After installing requirements as above:
 
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
@@ -130,7 +174,7 @@ If the repository is private, GitHub access must be granted before cloning.
 
 - **On developer laptop**: code, unit-test, commit and push; optional Lite Qwen benchmark when it fits RAM.
 - **On friend's laptop**: clone or pull, run the same unit tests, benchmark real hardware, report reproducible failures.
-- **CI**: install the project dependencies and run offline unit tests. CI does not run Qwen inference.
+- **CI**: install the project dependencies from `requirements.lock` and run offline unit tests on Ubuntu and Windows for Python 3.11 and 3.12. CI does not run Qwen inference.
 - **Evaluation**: keep benchmark prompts separate from production permissions and review changes before publishing.
 
 ## Safety status / known limitations
@@ -139,6 +183,8 @@ If the repository is private, GitHub access must be granted before cloning.
 - The example email-send tool is a **non-networked stub** even when approved.
 - The synthetic CSV demo does not verify URLs or research claims. The research endpoint checks excerpt provenance separately.
 - There is no autonomous planning loop, memory DB, Gmail OAuth or browser automation.
+- There is no persistent task state or audit log yet; each API call is one-shot. Task persistence, audit, and the proposal/approval lifecycle are planned for subsequent milestones.
+- GUI endpoints are Windows-only and experimental. `/agent/gui/act` currently accepts `approved` inline in the request body (transitional; see the GUI section above).
 - Never commit personal data, `.env`, OAuth tokens, model weights, benchmark results or real inbox contents.
 
 ## V0.2 bounded AI controller (experimental)
