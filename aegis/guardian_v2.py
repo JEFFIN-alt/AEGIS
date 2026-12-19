@@ -45,26 +45,45 @@ class GuardianV2:
 
     @staticmethod
     def check_workspace(workspace_root: Path, rel_path: str) -> Path:
+        if workspace_root.is_symlink():
+            raise PermissionDenied("Workspace root symlinks are forbidden")
+        if hasattr(os.path, "isjunction") and os.path.isjunction(str(workspace_root)):
+            raise PermissionDenied("Workspace root junctions are forbidden")
+
         root = workspace_root.resolve(strict=False)
         if not isinstance(rel_path, str) or not rel_path:
             raise PermissionDenied("Workspace-relative path is required")
+        if "\x00" in rel_path:
+            raise PermissionDenied("Workspace-relative path contains NUL")
         if rel_path.strip() != rel_path:
             raise PermissionDenied("Workspace-relative path has unsupported whitespace")
-        reserved = {"CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4",
-                    "LPT1", "LPT2", "LPT3", "LPT4"}
-        first = Path(rel_path).name.upper()
-        if first in reserved:
-            raise PermissionDenied("Reserved workspace name")
-        candidate = (root / rel_path).resolve(strict=False)
-        if not candidate.is_relative_to(root) or candidate == root:
-            raise PermissionDenied("Path escapes workspace")
+
+        rel = Path(rel_path)
+        if rel.is_absolute() or rel.anchor:
+            raise PermissionDenied("Absolute workspace-relative path is forbidden")
+
+        reserved = {
+            "CON", "PRN", "AUX", "NUL",
+            "COM1", "COM2", "COM3", "COM4",
+            "LPT1", "LPT2", "LPT3", "LPT4",
+        }
+
         current = root
-        for part in candidate.relative_to(root).parts:
+        for part in rel.parts:
+            if part in ("", ".", ".."):
+                raise PermissionDenied("Path traversal components are forbidden")
+            stem = part.split(".", 1)[0].upper()
+            if stem in reserved:
+                raise PermissionDenied("Reserved workspace name")
             current = current / part
             if current.is_symlink():
                 raise PermissionDenied("Symlinks are forbidden")
             if hasattr(os.path, "isjunction") and os.path.isjunction(str(current)):
                 raise PermissionDenied("Junctions are forbidden")
+
+        candidate = current.resolve(strict=False)
+        if not candidate.is_relative_to(root) or candidate == root:
+            raise PermissionDenied("Path escapes workspace")
         return candidate
 
     def _workspace_root(self, workspace_id: str) -> Path:
