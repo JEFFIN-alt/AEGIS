@@ -82,6 +82,61 @@ def _win32_observation() -> GuiObservation:
     user32.GetSystemMetrics.argtypes = [ctypes.c_int]
     user32.GetSystemMetrics.restype = ctypes.c_int
 
+    width = int(user32.GetSystemMetrics(0))
+    height = int(user32.GetSystemMetrics(1))
+    if width <= 0 or height <= 0:
+        return GuiObservation(
+            available=False,
+            platform="win32",
+            reason="No interactive desktop session",
+            active_window=None,
+            windows=[],
+            screen=None,
+            truncated=False,
+        )
+
+    def _window_info(hwnd: int) -> WindowInfo | None:
+        length = user32.GetWindowTextLengthW(hwnd)
+        title_buf = ctypes.create_unicode_buffer(length + 1)
+        user32.GetWindowTextW(hwnd, title_buf, length + 1)
+        class_buf = ctypes.create_unicode_buffer(MAX_CLASS_CHARS + 1)
+        user32.GetClassNameW(hwnd, class_buf, MAX_CLASS_CHARS + 1)
+        pid = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        title = _clean(title_buf.value, MAX_TITLE_CHARS)
+        class_name = _clean(class_buf.value, MAX_CLASS_CHARS)
+        if not title and not class_name:
+            return None
+        return WindowInfo(title=title, class_name=class_name, pid=int(pid.value))
+
+    windows: list[WindowInfo] = []
+    truncated = False
+
+    def callback(hwnd, _lparam):
+        nonlocal truncated
+        if not user32.IsWindowVisible(hwnd):
+            return True
+        info = _window_info(hwnd)
+        if info and info.title:
+            if len(windows) >= MAX_WINDOWS:
+                truncated = True
+                return False
+            windows.append(info)
+        return True
+
+    user32.EnumWindows(EnumProc(callback), 0)
+    fg = user32.GetForegroundWindow()
+    active = _window_info(fg) if fg else None
+    return GuiObservation(
+        available=True,
+        platform="win32",
+        reason=None,
+        active_window=active,
+        windows=windows,
+        screen={"width": width, "height": height},
+        truncated=truncated,
+    )
+
     def _window_info(hwnd: int) -> WindowInfo | None:
         length = user32.GetWindowTextLengthW(hwnd)
         title_buf = ctypes.create_unicode_buffer(length + 1)
