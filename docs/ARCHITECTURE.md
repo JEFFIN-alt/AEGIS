@@ -1,0 +1,247 @@
+# AEGIS Revised Architecture Specification v1.1
+
+## 1. Vision
+
+AEGIS is a dependable, local-first, model-independent AI automation platform.
+Its central rule is:
+
+**AI can suggest. Python decides.**
+
+AEGIS separates model-produced suggestions from deterministic policy,
+execution, verification, persistence, and recovery. A model may be absent,
+changed, unavailable, or incorrect without becoming an authority for code,
+paths, approvals, or side effects.
+
+## 2. Core components
+
+- **API:** local-first request boundary, authentication/trust-boundary
+  integration point, and task/workspace coordination.
+- **Task Engine:** persistent task/step state, intents, transitions, recovery,
+  cancellation, and execution-history coordination.
+- **Guardian v2:** final deterministic policy authority for proposals,
+  approvals, tool selection, scope, arguments, and side effects.
+- **Typed ToolRegistry:** named/versioned tools with typed arguments, risk,
+  data classification, schemas, and Guardian-gated execution.
+- **Proposal/Approval:** separate proposal creation and approval operations
+  binding an approval to an exact action hash.
+- **Model Gateway:** provider-independent model invocation and capability
+  routing.
+- **Context Builder:** bounded, classified context assembly with provenance.
+- **Verification:** deterministic, tool-specific validation of step outcomes.
+- **Hash-chained Audit:** append-only task event history for application
+  integrity and diagnosis.
+- **Fixed Python Workflows:** deterministic orchestration for approved
+  workflows rather than unrestricted model planning.
+- **Readers and Bounded Tools:** constrained filesystem, repository, document,
+  and network operations.
+
+## 3. Trust and model independence
+
+Models do not:
+
+- grant approvals;
+- supply or change paths or workspace identifiers;
+- supply unrestricted shell commands;
+- supply desktop coordinates or approvals;
+- execute tools directly;
+- override Guardian;
+- create authoritative facts from untrusted source text.
+
+Python validates model output independently of model-side JSON/schema support.
+Provider changes must not alter task semantics or approved tool identities.
+
+## 4. Workspace model
+
+The API accepts a `workspace_id`, never a caller-supplied raw filesystem path
+as the workspace authority. Application code resolves a workspace identifier
+to an application-managed location.
+
+Reports and task artifacts are stored in the application data directory,
+keyed by `workspace_id` and `task_id`. Raw exports require a separate
+approved action and must not occur as an implicit side effect of report
+creation.
+
+Workspace/path resolution must enforce containment, symlink/junction rejection,
+and allowed root/scope checks.
+
+## 5. Task state machine
+
+The Task Engine's task states are:
+
+`draft`, `awaiting_approval`, `running`, `verifying`, `completed`, `partial`,
+`failed`, `cancelled`, `paused`, `paused_unknown`.
+
+The following architecture rules are normative:
+
+- `running -> awaiting_approval` is allowed when a proposal/approval boundary
+  is encountered.
+- `completed` and `partial` require passing through `verifying`.
+- `paused_unknown` requires explicit reconciliation resolution before
+  `completed` or `partial`.
+- Terminal states cannot transition back to active states.
+- No task transition may bypass an approval or verification phase required by
+  the workflow.
+
+Task transitions must be explicit and enforced by Python.
+
+## 6. Step state machine
+
+Normative valid step transitions:
+
+```text
+pending -> running
+pending -> skipped
+running -> executed
+running -> failed
+running -> unknown
+executed -> verified
+executed -> unverified
+executed -> failed
+unknown -> pending
+unknown -> verified
+unknown -> failed
+```
+
+The application must expose these transitions explicitly as
+`VALID_STEP_TRANSITIONS`.
+
+Additional rules:
+
+- A step cannot execute outside an authorized task/workflow state.
+- A step cannot move from pending directly to verified.
+- `unknown` is not assumed to be applied or not applied.
+- Reconciliation may move unknown to pending, verified, or failed only with
+  valid evidence.
+- `unverified` requires subsequent workflow policy for retry, verification,
+  failure, or partial completion.
+
+## 7. Intents, idempotency, and crash recovery
+
+An execution intent must be persisted before a side effect may begin.
+
+An intent records at minimum:
+
+- task and step identity;
+- action hash;
+- tool identity and version;
+- idempotency key, when supported;
+- retry safety;
+- reconciliation state;
+- timestamps and audit correlation.
+
+Idempotency keys are tool/provider semantics, not merely advisory fields.
+Duplicate intents must not create duplicate side effects. Unsupported
+idempotency must prevent unsafe automatic retry.
+
+During crash recovery:
+
+1. open intents are identified;
+2. tool-specific reconciliation is requested;
+3. reconciliation returns only `completed`, `not_applied`, or `unknown`;
+4. unknown states remain conservative and require explicit resolution;
+5. task and step states are updated atomically or through documented
+   crash-safe compensating operations.
+
+Reconciliation contracts are tool-specific. A generic provider hook is not
+sufficient unless it has verifiable tool-specific evidence.
+
+`retry_safe` is enforced; retry of a non-safe operation requires an explicit
+safe strategy or provider/tool guarantee.
+
+## 8. Cancellation
+
+Cancellation semantics:
+
+- draft/pending work may be cancelled;
+- cancellation requests are persistent;
+- an open side-effect intent is not falsely reported as cancelled;
+- while an effect is open or outcome is unknown, cancellation is deferred/
+  reconciled rather than claimed complete;
+- tool-specific cancellation returns applied/not applied/unknown;
+- cancelled terminal tasks do not allow later execution of their steps.
+
+## 9. Proposal and approval lifecycle
+
+Guardian v2 creates a proposal containing:
+
+- task and step identity;
+- tool identity/version;
+- normalized typed arguments;
+- action hash;
+- risk and data classification;
+- summary;
+- creation and expiry timestamps;
+- approval/consumption/rejection state.
+
+Proposal and approval are separate endpoints and operations. Approval:
+
+- binds to the exact action hash;
+- uses a single-use token;
+- enforces expiry;
+- rejects replay;
+- consumes the token before authorized execution;
+- never accepts model-supplied approval.
+
+An HTTP request must not simultaneously create a proposal and approve it.
+Inline `approved` fields are prohibited.
+
+## 10. Audit
+
+Events are hash-chained per task and include persistent event identity,
+timestamp, event type, step identity, payload, previous hash, and current hash.
+
+Audit fields should record:
+
+- task/step transitions;
+- tool identity and version;
+- action hashes and intent identities;
+- approval/consumption state;
+- reconciliation outcomes;
+- verification outcomes;
+- error classes, not sensitive details;
+- workspace and task identifiers.
+
+Audit fields must never record:
+
+- secrets or credentials;
+- raw private documents;
+- complete prompts containing private/secret content;
+- provider authorization material;
+- matched secret values.
+
+Hash chaining is tamper-evident for ordinary application/database modification
+and operational diagnosis, not tamper-proof. SQLite is not a trusted
+append-only WORM store. Hash verification does not prove absence of deletion
+from an externally controlled database. Tail truncation can make deleted
+suffix events indistinguishable from a valid shortened chain unless external
+backup/metadata validation is used.
+
+## 11. Fixed Python workflows
+
+Models do not plan arbitrary tool sequences. Approved workflows are fixed
+Python programs with bounded inputs and tool sets.
+
+The first workflow is **Project Health Report**:
+
+- read-only deterministic project checks;
+- repository structure and README presence/content checks;
+- LICENSE/dependency/CI/test detection;
+- test detection only, without test execution;
+- no large-file scanning beyond configured limits;
+- secret-pattern detection that reports only finding classes/locations,
+  never matched values;
+- Git metadata through allowlisted read-only commands;
+- offline/no-model operation;
+- report generation within an application-managed workspace/task location.
+
+## 12. Readers and bounded tools
+
+Tools expose typed arguments and bounded resource use. Network tools use
+classified data and approved destinations. Commands use allowlisted arguments,
+`shell=False`, timeouts, and no test runner or arbitrary shell.
+
+## 13. Bounded desktop automation
+
+GUI support is experimental and Windows-only. Observation and planning do not
+execute side effects. Execution requires the same proposal/approval and audit
+boundaries as other tools. Advanced desktop automation is out of scope.
