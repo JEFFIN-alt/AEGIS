@@ -72,7 +72,7 @@ atomic verified writes, and replay-safe proposal execution.
 
 ## Phase 6 — Provider-independent Model Gateway
 
-**Status:** Planned.
+**Status:** Implemented/pending verification.
 
 - provider/model abstraction;
 - capability/configuration routing;

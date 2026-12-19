@@ -743,6 +743,64 @@ class TaskStore:
             prev = row["this_hash"]
         return True
 
+    def increment_provider_usage(
+        self,
+        provider_id: str,
+        day: str | None = None,
+        requests: int = 1,
+        est_cost_usd: float = 0.0,
+    ) -> tuple[int, float]:
+        if day is None:
+            day = datetime.now(timezone.utc).date().isoformat()
+        with self._write_transaction() as connection:
+            connection.execute(
+                "INSERT INTO provider_usage(provider_id,day,requests,est_cost_usd) "
+                "VALUES (?,?,?,?) "
+                "ON CONFLICT(provider_id,day) DO UPDATE SET "
+                "requests=provider_usage.requests+excluded.requests,"
+                "est_cost_usd=provider_usage.est_cost_usd+excluded.est_cost_usd",
+                (provider_id, day, requests, est_cost_usd),
+            )
+        return self.get_provider_usage(provider_id, day)
+
+    def get_provider_usage(
+        self, provider_id: str, day: str | None = None
+    ) -> tuple[int, float]:
+        if day is None:
+            day = datetime.now(timezone.utc).date().isoformat()
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT requests,est_cost_usd FROM provider_usage "
+                "WHERE provider_id=? AND day=?",
+                (provider_id, day),
+            ).fetchone()
+        return (int(row["requests"]), float(row["est_cost_usd"])) if row else (0, 0.0)
+
+    def record_consent(
+        self,
+        provider_id: str,
+        data_class: str,
+        granted: bool,
+        terms_version: str | None = None,
+    ) -> None:
+        now = utc_now_iso()
+        with self._write_transaction() as connection:
+            connection.execute(
+                "INSERT INTO consents "
+                "(provider_id,data_class,granted,granted_at,terms_reviewed_at,terms_version) "
+                "VALUES (?,?,?,?,?,?)",
+                (provider_id, data_class, int(granted), now, now, terms_version),
+            )
+
+    def get_consent(self, provider_id: str, data_class: str) -> bool:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT granted FROM consents WHERE provider_id=? AND data_class=? "
+                "ORDER BY id DESC LIMIT 1",
+                (provider_id, data_class),
+            ).fetchone()
+        return bool(row and row["granted"])
+
     @staticmethod
     def _row_to_proposal(row: sqlite3.Row) -> Proposal:
         keys = row.keys()

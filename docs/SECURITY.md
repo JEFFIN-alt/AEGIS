@@ -108,6 +108,15 @@ Approval cannot be supplied in proposal creation or model output. Proposal
 execution verifies tool identity, workspace, action hash, expiry, and token
 context before invocation.
 
+## Model Gateway privacy
+
+Secret data is never sent to hosted providers. Project and Personal hosted
+requests require explicit consent; public requests are allowed according to
+provider configuration. Paid providers are disabled unless explicitly enabled.
+Default limits are 50 hosted requests/provider/day and 200 local
+requests/day. API keys are read only from environment variables and must never
+be stored in provider configuration or audit records.
+
 ## Project Health workspace and reports
 
 Project Health APIs accept `workspace_id` only. Workspace paths are resolved

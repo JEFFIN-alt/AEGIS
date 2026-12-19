@@ -275,3 +275,14 @@ Project Health report text/JSON is staged under application data so task
 creation and approval/execution may survive process restarts. Report writes
 use temp-file replacement and SHA-256/size verification. Existing matching
 output is treated as an idempotent success.
+
+## 16. Model Gateway
+
+The provider-independent gateway routes model calls through deterministic
+Python policy. Providers may be local llama.cpp or OpenAI-compatible hosted
+services. `auto`, `local_only`, and `hosted_only` are policy modes, not model
+decisions. Project/Personal hosted calls require recorded consent; Secret
+calls are local-only; public hosted calls require provider configuration and
+paid opt-in is required for paid providers. Usage is limited per UTC day and
+attempts are counted atomically. Timeout/rate-limit failures have bounded
+retry; fallback is deterministic and fail-closed.
