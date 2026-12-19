@@ -964,101 +964,220 @@ def cancel_task(task_id: str):
 @app.post("/proposals/{proposal_id}/execute", dependencies=LOCAL_ONLY)
 def execute_proposal(proposal_id: str):
     store = task_store()
+    engine = TaskEngine(store)
     try:
         proposal = store.get_proposal(proposal_id)
         if proposal is None:
             raise HTTPException(404, "Proposal not found")
         if proposal.tool_name == "fetch_user_url":
             return execute_research_proposal(proposal_id)
+
+        task = store.get_task(proposal.task_id)
+        if task is None:
+            raise HTTPException(404, "Task not found")
+        if task.status != "awaiting_approval":
+            raise HTTPException(409, f"Task is not awaiting approval: {task.status}")
+
         if proposal.tool_name == "workspace.apply_patch":
+            engine.store.transition_task(proposal.task_id, "running")
+            engine.mark_step_running(proposal.task_id, "apply_patch")
             guardian = GuardianV2(
                 store,
                 Policy(workspace()),
                 workspace_resolver=lambda _id: resolve_workspace(proposal.workspace_id),
             )
-            token = guardian.consume(
-                proposal_id, proposal.args,
-                proposal.workspace_id or "default", WORKSPACE_APPLY_PATCH_SPEC,
-            )
-            root = resolve_workspace(proposal.workspace_id)
-            before = git_checkpoint(root)
-            result = apply_workspace_patch(
-                root,
-                proposal.args["path"],
-                proposal.args["expected_old_sha256"],
-                proposal.args["new_content"],
-                proposal.args["new_sha256"],
-            )
-            after = git_checkpoint(root)
-            engine = TaskEngine(store)
-            engine.store.transition_task(proposal.task_id, "verifying")
-            engine.mark_step_running(proposal.task_id, "apply_patch")
-            engine.complete_step(proposal.task_id, "apply_patch", "executed",
-                                 verification=result)
-            engine.complete_step(proposal.task_id, "apply_patch", "verified",
-                                 verification=result)
-            engine.store.transition_task(proposal.task_id, "completed",
-                                         result={"run_receipt": {"workflow": "coding_patch",
-                                                                "path": result["path"],
-                                                                "sha256": result["new_sha256"],
-                                                                "git_checkpoint": {"before": before, "after": after}}})
-            return {"status": "executed", "result": result,
-                    "git_checkpoint": {"before": before, "after": after}}
+            try:
+                token = guardian.consume(
+                    proposal_id,
+                    proposal.args,
+                    proposal.workspace_id or "default",
+                    WORKSPACE_APPLY_PATCH_SPEC,
+                )
+                root = resolve_workspace(proposal.workspace_id)
+                before = git_checkpoint(root)
+                result = apply_workspace_patch(
+                    root,
+                    proposal.args["path"],
+                    proposal.args["expected_old_sha256"],
+                    proposal.args["new_content"],
+                    proposal.args["new_sha256"],
+                )
+                after = git_checkpoint(root)
+                engine.complete_step(proposal.task_id, "apply_patch", "executed", verification=result)
+                engine.complete_step(proposal.task_id, "apply_patch", "verified", verification=result)
+                engine.store.transition_task(proposal.task_id, "verifying")
+                engine.store.transition_task(
+                    proposal.task_id,
+                    "completed",
+                    result={
+                        "run_receipt": {
+                            "workflow": "coding_patch",
+                            "path": result["path"],
+                            "sha256": result["new_sha256"],
+                            "git_checkpoint": {"before": before, "after": after},
+                        }
+                    },
+                )
+                return {
+                    "status": "executed",
+                    "result": result,
+                    "git_checkpoint": {"before": before, "after": after},
+                }
+            except Exception as exc:
+                try:
+                    engine.complete_step(
+                        proposal.task_id,
+                        "apply_patch",
+                        "failed",
+                        verification={"error": str(exc)[:200]},
+                    )
+                except Exception:
+                    pass
+                try:
+                    if store.get_task(proposal.task_id).status == "running":
+                        engine.store.transition_task(
+                            proposal.task_id,
+                            "failed",
+                            error_class=type(exc).__name__,
+                            error_summary=str(exc)[:200],
+                        )
+                except Exception:
+                    pass
+                raise
+
         if proposal.tool_name != "report.write":
             raise HTTPException(409, "Unknown typed proposal")
-        guardian = GuardianV2(
-            store,
-            Policy(workspace()),
-            workspace_resolver=lambda _id: resolve_workspace(proposal.workspace_id),
-        )
-        token = guardian.consume(
-            proposal_id, proposal.args,
-            proposal.workspace_id or "default", REPORT_WRITE_SPEC
-        )
-        staging = get_app_data_dir() / "staging" / proposal.workspace_id / proposal.task_id
+
+        staging = get_app_data_dir() / "staging" / (proposal.workspace_id or "default") / proposal.task_id
         txt_path_stage = staging / proposal.args["filename_txt"]
         json_path_stage = staging / proposal.args["filename_json"]
         if not txt_path_stage.is_file() or not json_path_stage.is_file():
             raise HTTPException(409, "Report staging unavailable")
         txt = txt_path_stage.read_bytes().decode("utf-8")
         js = json_path_stage.read_bytes().decode("utf-8")
-        registry = ToolRegistry(Policy(workspace()))
-        registry.register_typed(
-            REPORT_WRITE_SPEC,
-            lambda **args: write_project_health_report(
-                txt_content=txt, json_content=js, **args
-            ),
-        )
-        written = registry.execute_authorized(
-            "report.write", proposal.args, token,
-            proposal.workspace_id or "default",
-        )
-        txt_path = Path(written["txt_path"])
-        json_path = Path(written["json_path"])
-        if not verify_file_exists(txt_path).verified or not verify_file_sha256(txt_path, written["txt_sha256"]).verified:
-            raise HTTPException(500, "Text report verification failed")
-        if not verify_file_exists(json_path).verified or not verify_file_sha256(json_path, written["json_sha256"]).verified:
-            raise HTTPException(500, "JSON report verification failed")
-        engine = TaskEngine(store)
-        engine.store.transition_task(proposal.task_id, "verifying")
+
+        engine.store.transition_task(proposal.task_id, "running")
         engine.mark_step_running(proposal.task_id, "write_report")
-        engine.complete_step(proposal.task_id, "write_report", "executed",
-                             verification={"txt_sha256": written["txt_sha256"], "json_sha256": written["json_sha256"]})
-        engine.complete_step(proposal.task_id, "write_report", "verified",
-                             verification={"txt_sha256": written["txt_sha256"], "json_sha256": written["json_sha256"]})
-        task = store.get_task(proposal.task_id)
-        workflow = task.kind if task else "project_health"
-        engine.store.transition_task(proposal.task_id, "completed",
-                                     result={"run_receipt": {"workflow": workflow, "model": None,
-                                                             "providers": [], "approvals": 1}})
-        return {"status": "executed", "files": written}
+        guardian = GuardianV2(
+            store,
+            Policy(workspace()),
+            workspace_resolver=lambda _id: resolve_workspace(proposal.workspace_id),
+        )
+        try:
+            token = guardian.consume(
+                proposal_id,
+                proposal.args,
+                proposal.workspace_id or "default",
+                REPORT_WRITE_SPEC,
+            )
+            registry = ToolRegistry(Policy(workspace()))
+            registry.register_typed(
+                REPORT_WRITE_SPEC,
+                lambda **args: write_project_health_report(
+                    txt_content=txt, json_content=js, **args
+                ),
+            )
+            written = registry.execute_authorized(
+                "report.write",
+                proposal.args,
+                token,
+                proposal.workspace_id or "default",
+            )
+            txt_path = Path(written["txt_path"])
+            json_path = Path(written["json_path"])
+            if not verify_file_exists(txt_path).verified or not verify_file_sha256(txt_path, written["txt_sha256"]).verified:
+                engine.complete_step(
+                    proposal.task_id,
+                    "write_report",
+                    "failed",
+                    verification={"reason": "text_verification_failed"},
+                )
+                engine.store.transition_task(proposal.task_id, "verifying")
+                engine.store.transition_task(
+                    proposal.task_id,
+                    "failed",
+                    error_class="VerificationError",
+                    error_summary="Text report verification failed",
+                )
+                raise HTTPException(500, "Text report verification failed")
+            if not verify_file_exists(json_path).verified or not verify_file_sha256(json_path, written["json_sha256"]).verified:
+                engine.complete_step(
+                    proposal.task_id,
+                    "write_report",
+                    "failed",
+                    verification={"reason": "json_verification_failed"},
+                )
+                engine.store.transition_task(proposal.task_id, "verifying")
+                engine.store.transition_task(
+                    proposal.task_id,
+                    "failed",
+                    error_class="VerificationError",
+                    error_summary="JSON report verification failed",
+                )
+                raise HTTPException(500, "JSON report verification failed")
+
+            engine.complete_step(
+                proposal.task_id,
+                "write_report",
+                "executed",
+                verification={
+                    "txt_sha256": written["txt_sha256"],
+                    "json_sha256": written["json_sha256"],
+                },
+            )
+            engine.complete_step(
+                proposal.task_id,
+                "write_report",
+                "verified",
+                verification={
+                    "txt_sha256": written["txt_sha256"],
+                    "json_sha256": written["json_sha256"],
+                },
+            )
+            task = store.get_task(proposal.task_id)
+            workflow = task.kind if task else "project_health"
+            engine.store.transition_task(proposal.task_id, "verifying")
+            engine.store.transition_task(
+                proposal.task_id,
+                "completed",
+                result={
+                    "run_receipt": {
+                        "workflow": workflow,
+                        "model": None,
+                        "providers": [],
+                        "approvals": 1,
+                    }
+                },
+            )
+            return {"status": "executed", "files": written}
+        except Exception as exc:
+            try:
+                engine.complete_step(
+                    proposal.task_id,
+                    "write_report",
+                    "failed",
+                    verification={"error": str(exc)[:200]},
+                )
+            except Exception:
+                pass
+            try:
+                current = store.get_task(proposal.task_id)
+                if current and current.status == "running":
+                    engine.store.transition_task(
+                        proposal.task_id,
+                        "failed",
+                        error_class=type(exc).__name__,
+                        error_summary=str(exc)[:200],
+                    )
+            except Exception:
+                pass
+            raise
     except HTTPException:
         raise
     except Exception as exc:
         raise HTTPException(409, str(exc)) from exc
     finally:
         store.close()
-
 
 # ---------------------------------------------------------
 # STUDIO
