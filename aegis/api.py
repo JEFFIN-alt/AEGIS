@@ -2,6 +2,8 @@
 
 import os
 import re
+import json
+import hashlib
 from pathlib import Path
 from typing import Literal
 
@@ -625,8 +627,53 @@ class MultiResearchRequest(BaseModel):
 def research_multi_report(request: MultiResearchRequest):
     try:
         resolve_workspace(request.workspace_id)
-        return multi_report(request.workspace_id, request.urls, request.quote,
-                            request.model_summary)
+        manifest = multi_report(request.workspace_id, request.urls, request.quote,
+                                request.model_summary)
+        store = task_store()
+        guardian = GuardianV2(store, Policy(workspace()),
+                              workspace_resolver=lambda _id: resolve_workspace(request.workspace_id))
+        try:
+            task = store.create_task("research_multi_report", request.workspace_id,
+                                     {"urls": request.urls})
+            engine = TaskEngine(store)
+            for i, (step_id, tool) in enumerate((
+                ("fetch_sources", "research.multi"),
+                ("write_report", "report.write"),
+            ), 0):
+                engine.add_step(task.id, step_id, i, tool, "1", {},
+                                "read" if step_id == "fetch_sources" else "write", "public")
+            engine.start_task(task.id)
+            engine.mark_step_running(task.id, "fetch_sources")
+            engine.complete_step(task.id, "fetch_sources", "executed",
+                                 verification={"source_count": len(manifest["sources"])})
+            engine.complete_step(task.id, "fetch_sources", "verified")
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+            txt = "AEGIS Multi-Source Research Report\n"
+            txt += "\n".join(json.dumps(source, sort_keys=True) for source in manifest["sources"])
+            js = json.dumps(manifest, sort_keys=True, indent=2)
+            args = {
+                "workspace_id": request.workspace_id, "task_id": task.id,
+                "filename_txt": f"health-{stamp}.txt",
+                "filename_json": f"health-{stamp}.json",
+                "txt_sha256": __import__("hashlib").sha256(txt.encode()).hexdigest(),
+                "json_sha256": __import__("hashlib").sha256(js.encode()).hexdigest(),
+                "txt_bytes": len(txt.encode()), "json_bytes": len(js.encode()),
+            }
+            proposal = guardian.propose(task.id, "write_report", request.workspace_id,
+                                        REPORT_WRITE_SPEC, args)
+            staging = get_app_data_dir() / "staging" / request.workspace_id / task.id
+            staging.mkdir(parents=True, exist_ok=True)
+            (staging / args["filename_txt"]).write_bytes(txt.encode())
+            (staging / args["filename_json"]).write_bytes(js.encode())
+            store.transition_task(task.id, "awaiting_approval")
+            return {"status": "awaiting_approval", "task_id": task.id,
+                    "manifest": manifest,
+                    "proposal": {"proposal_id": proposal.id,
+                                 "summary": proposal.summary,
+                                 "expires_at": proposal.expires_at,
+                                 "action_hash": proposal.action_hash}}
+        finally:
+            store.close()
     except (KeyError, ValueError) as exc:
         raise HTTPException(400, str(exc)) from exc
 
@@ -907,10 +954,15 @@ def execute_proposal(proposal_id: str):
             raise HTTPException(500, "JSON report verification failed")
         engine = TaskEngine(store)
         engine.store.transition_task(proposal.task_id, "verifying")
+        engine.mark_step_running(proposal.task_id, "write_report")
+        engine.complete_step(proposal.task_id, "write_report", "executed",
+                             verification={"txt_sha256": written["txt_sha256"], "json_sha256": written["json_sha256"]})
         engine.complete_step(proposal.task_id, "write_report", "verified",
                              verification={"txt_sha256": written["txt_sha256"], "json_sha256": written["json_sha256"]})
+        task = store.get_task(proposal.task_id)
+        workflow = task.kind if task else "project_health"
         engine.store.transition_task(proposal.task_id, "completed",
-                                     result={"run_receipt": {"workflow": "project_health", "model": None,
+                                     result={"run_receipt": {"workflow": workflow, "model": None,
                                                              "providers": [], "approvals": 1}})
         return {"status": "executed", "files": written}
     except HTTPException:

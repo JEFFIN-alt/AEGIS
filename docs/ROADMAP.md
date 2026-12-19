@@ -106,7 +106,8 @@ atomic verified writes, and replay-safe proposal execution.
 **Dependencies:** Phases 3-7.
 
 ## Phase 9 — Document Intelligence and Research
-**Status:** Phase 9B implementation; evidence and report workflows hardening.
+**Status:** Phase 9C completion; document/multi-source proposal-gated reports,
+verified evidence, model-summary fallback and restart-safe staging.
 
 - bounded document readers;
 - evidence/research provenance;

@@ -43,6 +43,9 @@ workspaces. Indexes and search results stay in application data. Use
 `POST /documents/index`, `GET /documents/search`, and `GET /documents`;
 multi-source explicit-URL reports are available via
 `POST /research/multi_report`.
+Document and multi-source report files are proposal/approval-gated and stored
+under application data. Optional model summaries are bounded and unverified;
+deterministic evidence remains authoritative.
 
 ## Architecture and roadmap
 

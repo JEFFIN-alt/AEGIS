@@ -38,6 +38,8 @@ def start_documents_report(engine: TaskEngine, store: TaskStore, guardian,
         if not chunk:
             continue
         text = chunk["text"][:1500]
+        if re.search(r"(?i)(ghp_|sk-|AIza|-----BEGIN.*PRIVATE KEY-----|password\s*=|token\s*=)", text):
+            continue
         score = len(query_terms & set(re.findall(r"[^\W_]+", text.lower())))
         if score:
             excerpts.append({"path": row["path"], "sha256": row["sha256"],
@@ -64,7 +66,46 @@ def start_documents_report(engine: TaskEngine, store: TaskStore, guardian,
         lines.append("Insufficient evidence: no verified excerpts found.")
     model_note = "Model summary: not requested (deterministic verified excerpts only)"
     if model_summary:
-        model_note = "Model summary unavailable: model summary integration pending"
+        model_note = "Model summary unavailable: no model gateway provider configured"
+        try:
+            from aegis.gateway.config import load_config
+            from aegis.gateway.router import ModelRouter
+            config = load_config()
+            if not config.providers:
+                raise RuntimeError("no model gateway provider configured")
+            router = ModelRouter(config, store)
+            payload = json.dumps([{
+                "path": e["path"], "sha256": e["sha256"], "excerpt": e["excerpt"][:500]
+            } for e in excerpts[:10]], sort_keys=True)[:4000]
+            request_hash = hashlib.sha256(payload.encode()).hexdigest()
+            decision, provider = router.call(
+                "Summarize only these verified document excerpts. "
+                "Return exactly JSON {\"summary\":\"...\"}; do not invent facts.\n" + payload,
+                schema={"type":"object","required":["summary"],"properties":{"summary":{"type":"string","maxLength":1500}},"additionalProperties":False},
+                data_class="project",
+            )
+            summary = decision.get("summary")
+            if set(decision) == {"summary"} and isinstance(summary, str) and summary and summary.isprintable() and len(summary) <= 1500:
+                model_note = "MODEL-GENERATED SUMMARY (UNVERIFIED; deterministic verified excerpts above remain authoritative)\n" + summary
+                store.append_event(task.id, "model_call", {
+                    "provider_id": provider.id, "model_id": provider.model,
+                    "data_class": "project", "request_hash": request_hash,
+                    "outcome": "succeeded",
+                })
+            else:
+                model_note = "Model summary unavailable: invalid model response"
+                store.append_event(task.id, "model_call", {
+                    "provider_id": "none", "model_id": "none",
+                    "data_class": "project", "request_hash": request_hash,
+                    "outcome": "invalid_response",
+                })
+        except Exception as exc:
+            reason = str(exc).splitlines()[0][:200] or type(exc).__name__
+            model_note = f"Model summary unavailable: {reason}"
+            store.append_event(task.id, "model_call", {
+                "provider_id": "none", "model_id": "none",
+                "data_class": "project", "outcome": "failed",
+            })
     lines.extend(["", "MODEL SUMMARY", model_note])
     txt = "\n".join(lines)
     manifest = {
