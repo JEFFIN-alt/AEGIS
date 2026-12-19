@@ -28,6 +28,10 @@ paths, approvals, or side effects.
   routing.
 - **Context Builder:** bounded, classified context assembly with provenance.
 - **Verification:** deterministic, tool-specific validation of step outcomes.
+- **Verification primitives:** bounded file/text/hash/quote/Git/subprocess
+  verifiers in `aegis.verify`, backed by the allowlisted command interface.
+- **Read-only command interface:** fixed Git metadata commands executed with
+  `shell=False`, timeouts, process-tree termination, and bounded output.
 - **Hash-chained Audit:** append-only task event history for application
   integrity and diagnosis.
 - **Fixed Python Workflows:** deterministic orchestration for approved

@@ -79,10 +79,16 @@ Requirements:
 - `shell=False`;
 - fixed executable and allowlisted arguments;
 - no shell metacharacters or untrusted executable construction;
-- timeouts;
-- bounded output;
+- allowlisted read-only Git operations are limited to `git.is_repo`,
+  `git.status`, `git.head`, and `git.log5`;
+- timeouts and process-tree termination on timeout;
+- bounded output with SHA-256 and byte-count evidence; raw stdout/stderr is
+  not stored in audit by default;
 - no test runners, installers, build, or arbitrary processes;
 - no environment mutation.
+
+Project test execution is prohibited by this interface. No `pytest`,
+`unittest`, package-manager test, or arbitrary command is allowlisted.
 
 ## 6. GUI transition
 
