@@ -782,14 +782,16 @@ def api_record_consent(request: ConsentRequest):
 
 class TaskCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    kind: Literal["project_health", "documents_report"]
+    kind: Literal["project_health", "documents_report", "coding_analysis", "coding_patch"]
     workspace_id: str = Field(max_length=64)
     inputs: dict = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def validate_inputs(self):
         allowed = {"project_health": {"model_summary"},
-                   "documents_report": {"question","query","document_ids","paths","model_summary"}}
+                   "documents_report": {"question","query","document_ids","paths","model_summary"},
+                   "coding_analysis": {"prompt","query","stacktrace","model_summary","use_model"},
+                   "coding_patch": {"prompt","path","new_content","model_summary","use_model"}}
         if set(self.inputs) - allowed.get(self.kind, set()):
             raise ValueError("unsupported task inputs")
         if "model_summary" in self.inputs and type(self.inputs["model_summary"]) is not bool:

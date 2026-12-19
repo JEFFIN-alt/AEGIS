@@ -182,7 +182,14 @@ crawling and model-selected URLs are prohibited.
 Report writes are proposal/approval gated and staged in app data; deterministic
 verified excerpts remain authoritative over optional model summaries.
 
-## 9. Audit integrity and privacy
+## 9. Bounded coding assistant
+
+The coding assistant uses only bounded static reads/parsing and proposal-gated
+patch writes. Arbitrary shell, project test runners, unrestricted code execution,
+Git commits/pushes, and model-selected paths are prohibited. Patch arguments
+must be typed, confined, hash-bound, and atomically verified.
+
+## 10. Audit integrity and privacy
 
 Audit records must not contain secrets, credentials, matched secret values,
 raw private documents, or complete prompts containing private/secret content.

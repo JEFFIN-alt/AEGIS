@@ -1,0 +1,5 @@
+[
+  {"id":"syntax-error","kind":"syntax","source":"def broken(\\n","expected":{"syntax_errors":1}},
+  {"id":"stacktrace","kind":"stacktrace","source":"Traceback (most recent call last):\n  File \"pkg/a.py\", line 12, in run\nValueError: bad\n","expected":{"line":12,"exception":"ValueError"}},
+  {"id":"patch","kind":"patch","path":"sample.py","old":"x = 1\\n","new":"x = 2\\n","expected":{"old":"x = 1\\n","new":"x = 2\\n"}}
+]

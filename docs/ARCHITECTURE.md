@@ -322,3 +322,11 @@ failures fall back to explicit unavailable notes.
 Phase 7 hardening coverage includes consent grant/revoke effects, provider
 metadata without key exposure, route gating, Project Health model-summary
 validation/fallback, audit hashing, and restart-safe staged reports.
+
+## 19. Bounded Coding Assistant
+
+The coding assistant uses static repository scans, AST syntax parsing, bounded
+stacktrace parsing, deterministic diffs, and optional strictly schema-validated
+model assistance. It never executes project code or test runners. Patch writes
+require separate proposals/approval and atomic verified application. Git
+checkpoints record read-only metadata only; they do not auto-commit or push.

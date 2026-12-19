@@ -47,6 +47,12 @@ Document and multi-source report files are proposal/approval-gated and stored
 under application data. Optional model summaries are bounded and unverified;
 deterministic evidence remains authoritative.
 
+## Bounded coding assistant
+
+The coding assistant performs static repository/stacktrace analysis and
+proposal-gated patch diffs. It never executes project code/tests or arbitrary
+shell commands, and never commits or pushes Git changes.
+
 ## Architecture and roadmap
 
 - [Architecture](docs/ARCHITECTURE.md)
