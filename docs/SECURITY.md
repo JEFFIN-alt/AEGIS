@@ -173,6 +173,13 @@ GitHub monitor digest/state crashes are reconciled from persisted pending
 intents. State advances only after digest files exist and verify; tokens remain
 environment-only and are never written to state, digests, or error output.
 
+## Document intelligence
+
+Document inventory rejects linked/escaping paths, deny-listed secrets and
+sensitive files, and applies file/depth/text caps. Indexes and reports remain
+in application data. Multi-source research accepts explicit HTTPS URLs only;
+crawling and model-selected URLs are prohibited.
+
 ## 9. Audit integrity and privacy
 
 Audit records must not contain secrets, credentials, matched secret values,

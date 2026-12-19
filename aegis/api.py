@@ -43,6 +43,8 @@ from .verify import verify_file_exists, verify_file_sha256
 from .gateway.config import load_config
 from .gateway.router import provider_from_config
 from datetime import datetime
+from .doc_index import DocumentIndex
+from .multi_research import multi_report
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -589,6 +591,72 @@ def execute_research_proposal(proposal_id: str):
 @app.get("/workspaces", dependencies=LOCAL_ONLY)
 def api_list_workspaces():
     return {"workspaces": list_workspaces()}
+
+
+class DocumentIndexRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    workspace_id: str = Field(min_length=1, max_length=64)
+
+
+@app.post("/documents/index", dependencies=LOCAL_ONLY)
+def documents_index(request: DocumentIndexRequest):
+    try:
+        root = resolve_workspace(request.workspace_id)
+    except (KeyError, ValueError) as exc:
+        raise HTTPException(404, str(exc)) from exc
+    index = DocumentIndex(request.workspace_id)
+    try:
+        return index.index_workspace(root)
+    finally:
+        index.close()
+
+
+class MultiResearchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    workspace_id: str = Field(min_length=1, max_length=64)
+    urls: list[str] = Field(min_length=1, max_length=5)
+    quote: str | None = Field(default=None, max_length=1500)
+
+
+@app.post("/research/multi_report", dependencies=LOCAL_ONLY)
+def research_multi_report(request: MultiResearchRequest):
+    try:
+        resolve_workspace(request.workspace_id)
+        return multi_report(request.workspace_id, request.urls, request.quote)
+    except (KeyError, ValueError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.get("/documents", dependencies=LOCAL_ONLY)
+def documents_list(workspace_id: str):
+    try:
+        root = resolve_workspace(workspace_id)
+    except (KeyError, ValueError) as exc:
+        raise HTTPException(404, str(exc)) from exc
+    index = DocumentIndex(workspace_id)
+    try:
+        rows = index.connection.execute(
+            "SELECT id,path,kind,size_bytes,pages,chars,sha256,indexed_at,status,warnings "
+            "FROM documents ORDER BY path LIMIT 500"
+        ).fetchall()
+        return {"documents": [dict(row) for row in rows]}
+    finally:
+        index.close()
+
+
+@app.get("/documents/search", dependencies=LOCAL_ONLY)
+def documents_search(workspace_id: str, q: str = "", limit: int = 20):
+    try:
+        resolve_workspace(workspace_id)
+    except (KeyError, ValueError) as exc:
+        raise HTTPException(404, str(exc)) from exc
+    index = DocumentIndex(workspace_id)
+    try:
+        return {"results": index.search(q, limit)}
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    finally:
+        index.close()
 
 
 @app.get("/providers", dependencies=LOCAL_ONLY)

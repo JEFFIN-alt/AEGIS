@@ -106,8 +106,7 @@ atomic verified writes, and replay-safe proposal execution.
 **Dependencies:** Phases 3-7.
 
 ## Phase 9 — Document Intelligence and Research
-
-**Status:** Planned.
+**Status:** Initial implementation/pending full verification.
 
 - bounded document readers;
 - evidence/research provenance;

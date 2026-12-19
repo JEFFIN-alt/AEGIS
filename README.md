@@ -36,6 +36,14 @@ Monitoring is metadata-only for configured issues/releases, has no built-in
 daemon, and writes digests under AEGIS application data. It never modifies
 repositories.
 
+## Document intelligence
+
+Document inventory and search support bounded PDF, DOCX, TXT, and Markdown
+workspaces. Indexes and search results stay in application data. Use
+`POST /documents/index`, `GET /documents/search`, and `GET /documents`;
+multi-source explicit-URL reports are available via
+`POST /research/multi_report`.
+
 ## Architecture and roadmap
 
 - [Architecture](docs/ARCHITECTURE.md)

@@ -302,6 +302,16 @@ regenerates or verifies digest files and only then advances last_seen and
 ETag/Last-Modified state, making crashes before or after file materialization
 safe and idempotent.
 
+## 18. Document Intelligence
+
+Phase 9 adds bounded PDF, DOCX, TXT, and Markdown readers and a workspace
+document index stored in application data. Workspace scans are read-only,
+deny-list and symlink-safe, and bounded by file count, depth, and text totals.
+Search and evidence lookup are deterministic. Evidence excerpts are verified
+against stored text hashes; model summaries, if introduced, are separate and
+unverified. Multi-source research remains explicit-URL only and reuses bounded
+SSRF-safe fetching/provenance checks.
+
 Project Health reports may optionally request an assisted summary. Findings
 remain deterministic and authoritative; model text is bounded, labeled
 unverified, and stored as staging along with the report. Model/provider
