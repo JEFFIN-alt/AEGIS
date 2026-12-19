@@ -28,6 +28,14 @@ findings remain authoritative; model text is labeled unverified and
 unavailable summaries fall back safely. Provider consent can be managed through
 the local `/consents` endpoints; project/personal hosted use requires consent.
 
+## GitHub monitoring
+
+Configure monitors in `monitors.toml` (or `AEGIS_MONITORS_FILE`) and run once
+with `python -m aegis.monitor_cli` or `python -m aegis.github_monitor`.
+Monitoring is metadata-only for configured issues/releases, has no built-in
+daemon, and writes digests under AEGIS application data. It never modifies
+repositories.
+
 ## Architecture and roadmap
 
 - [Architecture](docs/ARCHITECTURE.md)

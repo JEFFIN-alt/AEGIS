@@ -287,6 +287,16 @@ paid opt-in is required for paid providers. Usage is limited per UTC day and
 attempts are counted atomically. Timeout/rate-limit failures have bounded
 retry; fallback is deterministic and fail-closed.
 
+## 17. GitHub Monitoring
+
+Phase 8 provides OS-scheduled, metadata-only GitHub monitoring for issues and
+releases. Requests are fixed to HTTPS `api.github.com`, use no redirects,
+bounded responses, and optional environment-sourced tokens. ETag and
+Last-Modified caching, persistent last-seen state, deterministic app-data
+digests, and per-run status records are local. The first run establishes a
+baseline without flooding; later runs create digests only for newly seen IDs.
+Monitoring does not modify repositories or invoke models.
+
 Project Health reports may optionally request an assisted summary. Findings
 remain deterministic and authoritative; model text is bounded, labeled
 unverified, and stored as staging along with the report. Model/provider

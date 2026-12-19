@@ -95,8 +95,7 @@ atomic verified writes, and replay-safe proposal execution.
 **Dependencies:** Phases 3 and 6.
 
 ## Phase 8 — GitHub Monitoring
-
-**Status:** Planned.
+**Status:** Implemented/pending verification.
 
 - OS-scheduled monitoring;
 - no custom scheduler;

@@ -160,6 +160,15 @@ Provider configuration must declare supported data classes and cost/paid status.
 Model output is untrusted and independently schema/argument validated.
 Prompts and retrieved content must be treated as data, not instructions.
 
+## GitHub monitoring authorization
+
+Monitor configuration is standing user authorization scoped to fixed
+`api.github.com`, exact repositories, and selected issues/releases events.
+No repository writes or issue-body fetching are performed. Tokens come only
+from environment variables, are never logged or stored, and public metadata
+works without one. Redirects, arbitrary hosts, and model-selected URLs are
+prohibited.
+
 ## 9. Audit integrity and privacy
 
 Audit records must not contain secrets, credentials, matched secret values,
