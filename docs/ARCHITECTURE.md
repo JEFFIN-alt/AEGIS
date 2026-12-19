@@ -310,7 +310,9 @@ deny-list and symlink-safe, and bounded by file count, depth, and text totals.
 Search and evidence lookup are deterministic. Evidence excerpts are verified
 against stored text hashes; model summaries, if introduced, are separate and
 unverified. Multi-source research remains explicit-URL only and reuses bounded
-SSRF-safe fetching/provenance checks.
+SSRF-safe fetching/provenance checks. Phase 9B adds a documents_report task
+flow and bounded deterministic document evidence reports; app-data report
+writes remain approval-gated and restart-safe.
 
 Project Health reports may optionally request an assisted summary. Findings
 remain deterministic and authoritative; model text is bounded, labeled

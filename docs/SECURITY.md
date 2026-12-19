@@ -179,6 +179,8 @@ Document inventory rejects linked/escaping paths, deny-listed secrets and
 sensitive files, and applies file/depth/text caps. Indexes and reports remain
 in application data. Multi-source research accepts explicit HTTPS URLs only;
 crawling and model-selected URLs are prohibited.
+Report writes are proposal/approval gated and staged in app data; deterministic
+verified excerpts remain authoritative over optional model summaries.
 
 ## 9. Audit integrity and privacy
 

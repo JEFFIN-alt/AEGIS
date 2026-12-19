@@ -119,6 +119,11 @@ class DocumentIndex:
             row = self.connection.execute("SELECT id FROM documents WHERE path=?", (rel,)).fetchone()
             document_id = row["id"]
             self.connection.execute("DELETE FROM chunks WHERE document_id=?", (document_id,))
+            if self.fts:
+                try:
+                    self.connection.execute("DELETE FROM document_fts WHERE path=?", (rel,))
+                except sqlite3.Error:
+                    pass
             chunk = result.text[:4000]
             self.connection.execute(
                 "INSERT INTO chunks(document_id,chunk_no,text,sha256) VALUES (?,?,?,?)",
@@ -151,6 +156,7 @@ class DocumentIndex:
                 if rows:
                     return [{"path": r["path"], "kind": r["kind"], "text_sha256": r["sha256"],
                              "snippet": r["text"][:300]} for r in rows]
+
         rows = self.connection.execute(
             "SELECT d.path,d.kind,d.sha256,c.text FROM chunks c "
             "JOIN documents d ON d.id=c.document_id "
@@ -158,6 +164,26 @@ class DocumentIndex:
         ).fetchall()
         return [{"path": r["path"], "kind": r["kind"], "text_sha256": r["sha256"],
                  "snippet": r["text"][:300]} for r in rows]
+
+    def status(self, workspace: Path) -> dict:
+        root = workspace.resolve(strict=True)
+        stale = []
+        for row in self.connection.execute("SELECT path,size_bytes,sha256 FROM documents"):
+            path = root / row["path"]
+            if not path.is_file():
+                stale.append(row["path"])
+                continue
+            try:
+                if path.stat().st_size != row["size_bytes"]:
+                    stale.append(row["path"])
+            except OSError:
+                stale.append(row["path"])
+        return {
+            "status": "stale" if stale else "current",
+            "stale_paths": stale[:100],
+            "warning": "Index contains missing or changed files; re-index recommended"
+            if stale else None,
+        }
 
     def get_document_evidence(self, document_id: int, excerpt: str) -> dict:
         row = self.connection.execute(

@@ -20,7 +20,8 @@ def store_path(workspace_id: str) -> Path:
     return path / "research.sqlite3"
 
 
-def multi_report(workspace_id: str, urls: list[str], quote: str | None = None) -> dict:
+def multi_report(workspace_id: str, urls: list[str], quote: str | None = None,
+                 model_summary: bool = False) -> dict:
     if not isinstance(urls, list) or not 1 <= len(urls) <= MAX_URLS:
         raise ValueError("Provide 1-5 explicit URLs")
     sources = []
@@ -57,5 +58,7 @@ def multi_report(workspace_id: str, urls: list[str], quote: str | None = None) -
         "status": "partial" if failures else "complete",
         "sources": sources,
         "failures": failures,
+        "model_summary": "not requested" if not model_summary
+                          else "Model summary unavailable: integration pending",
         "warning": "Verified text provenance only; claims require independent review.",
     }

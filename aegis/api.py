@@ -45,6 +45,7 @@ from .gateway.router import provider_from_config
 from datetime import datetime
 from .doc_index import DocumentIndex
 from .multi_research import multi_report
+from .workflows.documents_report import start_documents_report
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -616,13 +617,16 @@ class MultiResearchRequest(BaseModel):
     workspace_id: str = Field(min_length=1, max_length=64)
     urls: list[str] = Field(min_length=1, max_length=5)
     quote: str | None = Field(default=None, max_length=1500)
+    question: str | None = Field(default=None, max_length=600)
+    model_summary: StrictBool = False
 
 
 @app.post("/research/multi_report", dependencies=LOCAL_ONLY)
 def research_multi_report(request: MultiResearchRequest):
     try:
         resolve_workspace(request.workspace_id)
-        return multi_report(request.workspace_id, request.urls, request.quote)
+        return multi_report(request.workspace_id, request.urls, request.quote,
+                            request.model_summary)
     except (KeyError, ValueError) as exc:
         raise HTTPException(400, str(exc)) from exc
 
@@ -652,7 +656,8 @@ def documents_search(workspace_id: str, q: str = "", limit: int = 20):
         raise HTTPException(404, str(exc)) from exc
     index = DocumentIndex(workspace_id)
     try:
-        return {"results": index.search(q, limit)}
+        root = resolve_workspace(workspace_id)
+        return {"status": index.status(root), "results": index.search(q, limit)}
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     finally:
@@ -730,13 +735,15 @@ def api_record_consent(request: ConsentRequest):
 
 class TaskCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    kind: Literal["project_health"]
+    kind: Literal["project_health", "documents_report"]
     workspace_id: str = Field(max_length=64)
     inputs: dict = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def validate_inputs(self):
-        if set(self.inputs) - {"model_summary"}:
+        allowed = {"project_health": {"model_summary"},
+                   "documents_report": {"question","query","document_ids","paths","model_summary"}}
+        if set(self.inputs) - allowed.get(self.kind, set()):
             raise ValueError("unsupported task inputs")
         if "model_summary" in self.inputs and type(self.inputs["model_summary"]) is not bool:
             raise ValueError("model_summary must be boolean")
@@ -745,10 +752,6 @@ class TaskCreateRequest(BaseModel):
 
 @app.post("/tasks", dependencies=LOCAL_ONLY)
 def create_task(request: TaskCreateRequest):
-    if set(request.inputs) - {"model_summary"}:
-        raise HTTPException(422, "unsupported task inputs")
-    if "model_summary" in request.inputs and type(request.inputs["model_summary"]) is not bool:
-        raise HTTPException(422, "model_summary must be boolean")
     try:
         root = resolve_workspace(request.workspace_id)
     except KeyError as exc:
@@ -762,10 +765,22 @@ def create_task(request: TaskCreateRequest):
         workspace_resolver=lambda _id: root,
     )
     try:
-        result = start_project_health(
-            TaskEngine(store), store, guardian, request.workspace_id, root,
-            model_summary=request.inputs.get("model_summary", False),
-        )
+        if request.kind == "project_health":
+            result = start_project_health(
+                TaskEngine(store), store, guardian, request.workspace_id, root,
+                model_summary=request.inputs.get("model_summary", False),
+            )
+        else:
+            question = request.inputs.get("question") or request.inputs.get("query")
+            if not isinstance(question, str) or not 1 <= len(question) <= 600:
+                raise HTTPException(422, "question/query is required")
+            paths = request.inputs.get("paths")
+            if paths is not None and not isinstance(paths, list):
+                raise HTTPException(422, "paths must be a list")
+            result = start_documents_report(
+                TaskEngine(store), store, guardian, request.workspace_id, root,
+                question, paths, request.inputs.get("model_summary", False),
+            )
         task = result["task"]
         proposal = result["proposal"]
         return {
