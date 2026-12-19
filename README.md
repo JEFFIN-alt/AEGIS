@@ -8,6 +8,17 @@ The offline funding demo is a separate example. Model evaluation stays in
 Experimental GUI observation and bounded action endpoints were added for
 Windows; see the GUI section below. They are not production-ready.
 
+## Architecture and roadmap
+
+- [Architecture](docs/ARCHITECTURE.md)
+- [Security](docs/SECURITY.md)
+- [Roadmap](docs/ROADMAP.md)
+
+The Task Engine is work in progress and is not yet wired to the API. The
+initial implementation is preserved on the local `wip/task-engine-phase2`
+branch and tag `taskengine-wip-base`; its current code requires the Phase 2
+hardening described in the roadmap.
+
 ## Local chat
 
 From the repository in PowerShell, start the existing FastAPI app on loopback.
@@ -134,6 +145,7 @@ decline without calling a model.
 currently accepts `approved` inline in the request body. This is a transitional
 design; a separate proposal/approval flow will replace it. Do not treat the
 inline `approved` field as durable authorization.
+These GUI endpoints are experimental and Windows-only.
 
 ## Developer: run without an AI model or GPU
 

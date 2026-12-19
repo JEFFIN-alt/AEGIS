@@ -1,0 +1,138 @@
+# AEGIS Security Model
+
+## 1. Threat model
+
+Threat sources include:
+
+- an untrusted or unavailable local model;
+- untrusted files, web content, and retrieved text;
+- same-user local processes capable of querying a local API or database;
+- accidental or malicious direct API callers;
+- compromised tools/providers;
+- corrupted/crash-interrupted persistence;
+- secrets in logs, prompts, audit records, or application artifacts.
+
+AEGIS is not protected solely by a model prompt. Security decisions are made
+by deterministic Python policy and enforcement.
+
+## 2. Guardian v2
+
+Guardian v2 is the final authority. A tool execution is allowed only when:
+
+- tool identity and version are known and registered;
+- arguments match the tool's typed schema;
+- action/workspace scope is within policy;
+- risk and data classification are acceptable;
+- workspace and path confinement succeed;
+- a proposal is created for side-effecting or external operations;
+- approval is separate and valid;
+- approval is bound to the exact action hash;
+- the approval token is unexpired and single-use;
+- replay protection succeeds.
+
+Guardian v2 policy must also check task/step state and tool availability.
+
+### Typed args and action binding
+
+The action hash is computed over canonical tool identity, version, normalized
+typed arguments, workspace scope, and relevant policy context. Approval is
+invalid if any bound field changes.
+
+## 3. Explicit prohibitions
+
+- Inline self-approval.
+- HTTP requests that both propose and approve an action.
+- Model-supplied approvals.
+- Model-supplied arbitrary paths or workspace roots.
+- Model-supplied URLs or coordinates for operations where caller/tool policy
+  requires deterministic values.
+- Unrestricted shell execution.
+- Arbitrary project test execution.
+- Test runners or build commands initiated from the command interface.
+- Cloud/hosted transfer of Secret data.
+- Hosted transfer of Project or Personal data unless explicit consent and
+  provider configuration permit it.
+
+## 4. Filesystem and workspace
+
+Workspace APIs accept `workspace_id`, not raw paths. Resolved paths must:
+
+- remain beneath an application-managed workspace or permitted root;
+- reject symlinks and junctions;
+- reject aliases and containment bypasses;
+- preserve root boundaries across Windows and POSIX paths;
+- reject non-regular/unsupported files where required.
+
+Workspace export is a separate approved action.
+
+## 5. Command interface
+
+Commands are restricted to allowlisted read-only repository metadata operations.
+Examples of permitted categories:
+
+- allowlisted `git` status/branch/metadata queries;
+- explicit repository metadata reads implemented in Python;
+- bounded file and directory inventory through typed tools.
+
+Requirements:
+
+- `shell=False`;
+- fixed executable and allowlisted arguments;
+- no shell metacharacters or untrusted executable construction;
+- timeouts;
+- bounded output;
+- no test runners, installers, build, or arbitrary processes;
+- no environment mutation.
+
+## 6. GUI transition
+
+- `/gui/observe`: read-only metadata only.
+- `/agent/gui`: dry-run planning only.
+- `/agent/gui/act`: inline `approved` must be removed.
+- `dry_run=false` must return HTTP 410 until the proposal/approval system is
+  available in a later phase.
+- GUI support is Windows-only experimental.
+- Advanced desktop automation is out of scope.
+
+## 7. Data classes and provider policy
+
+| Data class | Default handling | Hosted provider | Local provider |
+|---|---|---|---|
+| Public | Allowed if published/public and provider configured | Allowed per provider configuration | Allowed |
+| Project | Local-only unless explicit consent | Hosted only with explicit consent/configuration | Allowed |
+| Personal | Local-only unless explicit consent | Hosted only with explicit consent/configuration | Allowed |
+| Secret | Never hosted | Never | Allowed only in the local trust boundary |
+
+Paid providers are disabled by default.
+
+- Hosted: 50 requests/provider/day.
+- Local: 200 requests/day.
+
+These limits are safeguards, not authorization to override data-class rules.
+
+## 8. Provider and model output
+
+Provider configuration must declare supported data classes and cost/paid status.
+Model output is untrusted and independently schema/argument validated.
+Prompts and retrieved content must be treated as data, not instructions.
+
+## 9. Audit integrity and privacy
+
+Audit records must not contain secrets, credentials, matched secret values,
+raw private documents, or complete prompts containing private/secret content.
+
+Hash chaining is tamper-evident rather than tamper-proof. The local database
+administrator can alter or replace records and backups. Tail truncation can
+leave an apparently valid shortened chain. External backup/recovery procedures
+and application monitoring should address deletion and replacement.
+
+## 10. Backup and recovery safety
+
+- preserve existing work and database data;
+- verify external backups before relying on them;
+- do not reset or clean repositories/databases to resolve corruption;
+- migrations must be reversible or have documented recovery;
+- recovery must not assume unknown side effects completed;
+- restore operations should not execute pending intents;
+- secrets must not be copied into backups unless the backup policy explicitly
+  requires and protects them.
