@@ -85,7 +85,9 @@ def safe_walk(root: Path) -> tuple[list[Path], list[dict[str, Any]]]:
 
 
 def _relative(root: Path, path: Path) -> str:
-    return path.relative_to(root).as_posix()
+    root_resolved = root.resolve(strict=False)
+    path_resolved = path.resolve(strict=False)
+    return path_resolved.relative_to(root_resolved).as_posix()
 
 
 def scan_structure(root: Path) -> dict:
