@@ -12,6 +12,7 @@ from aegis.agent_gui import ScriptedGuiSelector
 from aegis.brain import BrainError, LlamaServerBackend
 from aegis.guardian import PermissionDenied
 from aegis.gui_exec import (
+    GuiActionError,
     LlamaGuiExecSelector,
     ScriptedGuiExecSelector,
     gui_action_once,
@@ -55,7 +56,7 @@ class TestGuiExec(unittest.TestCase):
         with patch.object(gui_exec, "focus_window_by_title") as focus:
             result = gui_action_once(
                 "Focus notepad", ScriptedGuiExecSelector(decision),
-                self.workspace, approved=True, observation=make_obs()
+                self.workspace, dry_run=True, observation=make_obs()
             )
         focus.assert_not_called()
         self.assertTrue(result["dry_run"])
@@ -63,7 +64,7 @@ class TestGuiExec(unittest.TestCase):
         self.assertEqual(result["action"], "focus_window")
         self.assertEqual(result["window_title"], "Notepad")
 
-    def test_approved_false_raises_permission_denied(self):
+    def test_non_dry_run_requires_separate_approval(self):
         decision = {
             "action": "type_text",
             "window_title": "",
@@ -71,27 +72,22 @@ class TestGuiExec(unittest.TestCase):
             "key": "",
             "note": "type",
         }
-        with self.assertRaises(PermissionDenied):
+        with self.assertRaises(GuiActionError):
             gui_action_once(
                 "Type hello", ScriptedGuiExecSelector(decision),
-                self.workspace, approved=False, dry_run=False, observation=make_obs()
+                self.workspace, dry_run=False, observation=make_obs()
             )
 
-    def test_non_bool_approved_or_dry_run_rejected(self):
+    def test_non_bool_dry_run_rejected(self):
         decision = {"action": "decline", "window_title": "", "text": "", "key": "", "note": ""}
         for bad in (1, "yes", None):
-            with self.subTest(approved=bad), self.assertRaises(ValueError):
+            with self.subTest(dry_run=bad), self.assertRaises(ValueError):
                 gui_action_once(
                     "x", ScriptedGuiExecSelector(decision), self.workspace,
-                    approved=bad, dry_run=False, observation=make_obs()
+                    dry_run=bad, observation=make_obs()
                 )
-        with self.assertRaises(ValueError):
-            gui_action_once(
-                "x", ScriptedGuiExecSelector(decision), self.workspace,
-                approved=True, dry_run=1, observation=make_obs()
-            )
 
-    def test_focus_window_executes_when_approved(self):
+    def test_focus_window_never_executes_inline(self):
         decision = {
             "action": "focus_window",
             "window_title": "notepad",
@@ -99,20 +95,15 @@ class TestGuiExec(unittest.TestCase):
             "key": "",
             "note": "focus",
         }
-        with patch.object(
-            gui_exec, "focus_window_by_title",
-            return_value={"executed": True, "hwnd": 10, "title": "notepad", "foregrounded": True}
-        ) as focus:
-            result = gui_action_once(
+        with patch.object(gui_exec, "focus_window_by_title") as focus:
+            with self.assertRaises(GuiActionError):
+                gui_action_once(
                 "Focus Notepad", ScriptedGuiExecSelector(decision),
-                self.workspace, approved=True, dry_run=False, observation=make_obs()
-            )
-        focus.assert_called_once_with("notepad")
-        self.assertTrue(result["executed"])
-        self.assertFalse(result["dry_run"])
-        self.assertEqual(result["result"]["hwnd"], 10)
+                self.workspace, dry_run=False, observation=make_obs()
+                )
+        focus.assert_not_called()
 
-    def test_type_text_and_press_key_execute_when_approved(self):
+    def test_type_text_and_press_key_never_execute_inline(self):
         for decision, target, expected in (
             (
                 {"action": "type_text", "window_title": "", "text": "hello world", "key": "", "note": "type"},
@@ -128,12 +119,12 @@ class TestGuiExec(unittest.TestCase):
             with self.subTest(action=decision["action"]), patch.object(
                 gui_exec, target, return_value=expected
             ) as fn:
-                result = gui_action_once(
-                    "Do it", ScriptedGuiExecSelector(decision),
-                    self.workspace, approved=True, dry_run=False, observation=make_obs()
-                )
-            fn.assert_called_once()
-            self.assertTrue(result["executed"])
+                with self.assertRaises(GuiActionError):
+                    gui_action_once(
+                        "Do it", ScriptedGuiExecSelector(decision),
+                        self.workspace, dry_run=False, observation=make_obs()
+                    )
+            fn.assert_not_called()
 
     def test_model_cannot_supply_coordinates_extra_fields_or_approval(self):
         obs = make_obs()
@@ -173,7 +164,7 @@ class TestGuiExec(unittest.TestCase):
 
         result = gui_action_once(
             "Focus Notepad", NeverCall(), self.workspace,
-            approved=True, dry_run=False, observation=make_obs(available=False)
+            dry_run=True, observation=make_obs(available=False)
         )
         self.assertFalse(result["available"])
         self.assertFalse(result["executed"])
@@ -186,7 +177,7 @@ class TestGuiExec(unittest.TestCase):
         with patch.object(LlamaServerBackend, "_request", side_effect=[models, reply]) as req:
             result = gui_action_once(
                 "Do something", LlamaGuiExecSelector(), self.workspace,
-                approved=False, dry_run=True, observation=make_obs()
+                dry_run=True, observation=make_obs()
             )
         self.assertEqual(result["action"], "decline")
         path, payload = req.call_args.args
@@ -207,9 +198,9 @@ class TestGuiExec(unittest.TestCase):
                 patch("aegis.gui_exec.observe_gui", return_value=make_obs()):
             with self.assertRaises(HTTPException) as ctx:
                 api.agent_gui_act(api.GuiActRequest(
-                    prompt="Type hi", dry_run=False, approved=False
+                    prompt="Type hi", dry_run=False
                 ))
-        self.assertEqual(ctx.exception.status_code, 403)
+        self.assertEqual(ctx.exception.status_code, 410)
 
 
 if __name__ == "__main__":

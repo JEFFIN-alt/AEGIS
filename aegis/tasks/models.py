@@ -200,3 +200,23 @@ class TaskEvent:
     def __post_init__(self) -> None:
         if not isinstance(self.task_id, str) or not self.task_id.strip():
             raise ValueError("task_id must be non-empty")
+
+
+@dataclass(frozen=True)
+class Proposal:
+    id: str
+    task_id: str
+    step_id: str
+    tool_name: str
+    tool_version: str
+    action_hash: str
+    summary: str
+    risk: str
+    data_class: str
+    workspace_id: str | None
+    args: dict[str, Any]
+    created_at: str
+    expires_at: str
+    approved_at: str | None
+    consumed_at: str | None
+    rejected_at: str | None

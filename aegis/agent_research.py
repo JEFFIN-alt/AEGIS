@@ -100,6 +100,8 @@ def research_once(
     selector: ResearchSelector,
     workspace: Path,
     quote: str | None = None,
+    guardian: Any | None = None,
+    workspace_id: str = "default",
 ) -> dict[str, Any]:
     """One optional fetch of a developer/user-provided URL, never model-supplied.
 
@@ -121,19 +123,59 @@ def research_once(
             "model_note_unverified": decision["note"],
         }
 
-    # This approval represents the caller's explicit URL field. The model cannot
-    # set it; no other action (email, file access, arbitrary URLs) is available.
-    registry = ToolRegistry(Policy(workspace))
-    registry.register(Tool(
-        "fetch_user_url", "Retrieve only the explicitly supplied HTTPS URL",
-        "external", lambda: fetch_and_store(canonical_url, workspace),
-    ))
-    source = registry.execute("fetch_user_url", approved=True)
-    checked = verify_quote(workspace, source["source_id"], quote) if quote else None
+    if guardian is None:
+        return {
+            "status": "awaiting_approval",
+            "action": "fetch_user_url",
+            "source": None,
+            "quote_check": None,
+            "message": "Separate approval is required before retrieval.",
+            "model_note_unverified": decision["note"],
+        }
+    task = guardian.store.create_task(
+        "agent_research", workspace_id, {"url": canonical_url}
+    )
+    guardian.store.add_step(
+        task.id,
+        "fetch_user_url",
+        0,
+        "fetch_user_url",
+        "1",
+        {"url": canonical_url},
+        "external",
+        "public",
+    )
+    from pydantic import BaseModel
+    from .tool_specs import StrictModel, ToolSpec
+
+    class FetchArgs(StrictModel):
+        url: str
+
+    spec = ToolSpec(
+        name="fetch_user_url",
+        version="1",
+        args_model=FetchArgs,
+        risk="external",
+        data_class="public",
+        workspace_scope="none",
+        retry_safe=False,
+        idempotency="unsupported",
+        summary=lambda args: f"Fetch explicitly supplied public HTTPS URL {args.url}",
+    )
+    proposal = guardian.propose(
+        task.id, "fetch_user_url", workspace_id, spec, {"url": canonical_url}
+    )
     return {
+        "status": "awaiting_approval",
         "action": "fetch_user_url",
-        "source": source,
-        "quote_check": checked,
-        "message": "Retrieved the user-provided URL. Text is untrusted; claims are not verified.",
+        "proposal": {
+            "id": proposal.id,
+            "summary": proposal.summary,
+            "expires_at": proposal.expires_at,
+            "action_hash": proposal.action_hash,
+        },
+        "source": None,
+        "quote_check": None,
+        "message": "Separate approval is required before retrieval.",
         "model_note_unverified": decision["note"],
     }

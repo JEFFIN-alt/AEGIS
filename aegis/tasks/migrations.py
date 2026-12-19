@@ -13,6 +13,11 @@ def _columns(connection: sqlite3.Connection, table: str) -> set[str]:
 
 def migrate(connection: sqlite3.Connection) -> None:
     version = int(connection.execute("PRAGMA user_version").fetchone()[0])
+    proposal_columns = _columns(connection, "proposals")
+    if "workspace_id" not in proposal_columns:
+        connection.execute("ALTER TABLE proposals ADD COLUMN workspace_id TEXT")
+    if "args_json" not in proposal_columns:
+        connection.execute("ALTER TABLE proposals ADD COLUMN args_json TEXT")
     if version < 1:
         if "cancel_requested_at" not in _columns(connection, "tasks"):
             connection.execute(
@@ -42,3 +47,12 @@ def migrate(connection: sqlite3.Connection) -> None:
             "WHERE idempotency_key IS NOT NULL"
         )
         connection.execute("PRAGMA user_version = 1")
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_proposals_task "
+        "ON proposals(task_id)"
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_proposals_status "
+        "ON proposals(approved_at,consumed_at,rejected_at,expires_at)"
+    )
+    connection.execute("PRAGMA user_version = 2")

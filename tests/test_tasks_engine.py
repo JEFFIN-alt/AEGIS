@@ -406,7 +406,7 @@ class TestTaskEngineHardening(unittest.TestCase):
                 row[1]
                 for row in connection.execute("PRAGMA index_list(task_events)").fetchall()
             }
-        self.assertEqual(version, 1)
+        self.assertEqual(version, 2)
         self.assertIn("cancel_requested_at", columns)
         self.assertIn("idx_task_events_task_id_id", indexes)
 

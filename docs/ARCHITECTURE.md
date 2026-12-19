@@ -245,3 +245,11 @@ classified data and approved destinations. Commands use allowlisted arguments,
 GUI support is experimental and Windows-only. Observation and planning do not
 execute side effects. Execution requires the same proposal/approval and audit
 boundaries as other tools. Advanced desktop automation is out of scope.
+
+## 14. Guardian v2 and proposals
+
+Guardian v2 adds typed ToolSpecs, deterministic action hashes, and
+separate proposal/approval operations. Proposals contain normalized typed
+arguments and exact tool/action identity. Approval is separate from proposal
+creation and is consumed once. `dry_run=false` GUI execution and model-selected
+research do not execute inline; they require the proposal/approval lifecycle.

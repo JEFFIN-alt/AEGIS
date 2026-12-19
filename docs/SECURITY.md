@@ -89,10 +89,18 @@ Requirements:
 - `/gui/observe`: read-only metadata only.
 - `/agent/gui`: dry-run planning only.
 - `/agent/gui/act`: inline `approved` must be removed.
-- `dry_run=false` must return HTTP 410 until the proposal/approval system is
-  available in a later phase.
+- `dry_run=false` returns HTTP 410 until a future proposal-backed GUI execution
+  integration is implemented.
 - GUI support is Windows-only experimental.
 - Advanced desktop automation is out of scope.
+
+## Guardian v2 boundary
+
+Guardian v2 uses typed ToolSpecs, deterministic action hashes, separate
+proposal/approval operations, and single-use expiring authorization tokens.
+Approval cannot be supplied in proposal creation or model output. Proposal
+execution verifies tool identity, workspace, action hash, expiry, and token
+context before invocation.
 
 ## 7. Data classes and provider policy
 

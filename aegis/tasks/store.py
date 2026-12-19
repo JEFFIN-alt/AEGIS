@@ -6,6 +6,7 @@ import json
 import sqlite3
 import threading
 import uuid
+from datetime import datetime, timezone
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
@@ -15,6 +16,7 @@ from .models import (
     MAX_ARGS_BYTES,
     MAX_EVENT_PAYLOAD_BYTES,
     MAX_INPUTS_BYTES,
+    Proposal,
     StepIntent,
     Task,
     TaskEvent,
@@ -100,7 +102,9 @@ CREATE TABLE IF NOT EXISTS proposals (
   expires_at TEXT NOT NULL,
   approved_at TEXT,
   consumed_at TEXT,
-  rejected_at TEXT
+  rejected_at TEXT,
+  workspace_id TEXT,
+  args_json TEXT
 );
 
 CREATE TABLE IF NOT EXISTS task_events (
@@ -738,3 +742,249 @@ class TaskStore:
                 return False
             prev = row["this_hash"]
         return True
+
+    @staticmethod
+    def _row_to_proposal(row: sqlite3.Row) -> Proposal:
+        keys = row.keys()
+        workspace_id = row["workspace_id"] if "workspace_id" in keys else None
+        args = json.loads(row["args_json"]) if "args_json" in keys and row["args_json"] else {}
+        return Proposal(
+            id=row["id"],
+            task_id=row["task_id"],
+            step_id=row["step_id"],
+            tool_name=row["tool_name"],
+            tool_version=row["tool_version"],
+            action_hash=row["action_hash"],
+            summary=row["summary"],
+            risk=row["risk"],
+            data_class=row["data_class"],
+            workspace_id=workspace_id,
+            args=args,
+            created_at=row["created_at"],
+            expires_at=row["expires_at"],
+            approved_at=row["approved_at"],
+            consumed_at=row["consumed_at"],
+            rejected_at=row["rejected_at"],
+        )
+
+    def create_proposal(
+        self,
+        task_id: str,
+        step_id: str,
+        tool_name: str,
+        tool_version: str,
+        action_hash: str,
+        summary: str,
+        risk: str,
+        data_class: str,
+        expires_at: str,
+        *,
+        workspace_id: str | None = None,
+        args: dict[str, Any] | None = None,
+    ) -> Proposal:
+        with self._write_transaction() as connection:
+            task = connection.execute(
+                "SELECT 1 FROM tasks WHERE id=?", (task_id,)
+            ).fetchone()
+            step = connection.execute(
+                "SELECT 1 FROM task_steps WHERE task_id=? AND step_id=?",
+                (task_id, step_id),
+            ).fetchone()
+            if task is None or step is None:
+                raise TaskNotFoundError("Task or step not found")
+            proposal_id = uuid.uuid4().hex
+            now = utc_now_iso()
+            args_json = canonical_json(args or {})
+            connection.execute(
+                "INSERT INTO proposals "
+                "(id,task_id,step_id,tool_name,tool_version,action_hash,summary,risk,data_class,"
+                "created_at,expires_at,approved_at,consumed_at,rejected_at,workspace_id,args_json) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    proposal_id,
+                    task_id,
+                    step_id,
+                    tool_name,
+                    tool_version,
+                    action_hash,
+                    summary,
+                    risk,
+                    data_class,
+                    now,
+                    expires_at,
+                    None,
+                    None,
+                    None,
+                    workspace_id,
+                    args_json,
+                ),
+            )
+            self._append_event_in_tx(
+                connection,
+                task_id,
+                "proposal_created",
+                {
+                    "proposal_id": proposal_id,
+                    "tool_name": tool_name,
+                    "tool_version": tool_version,
+                    "action_hash": action_hash,
+                },
+                step_id,
+            )
+        proposal = self.get_proposal(proposal_id)
+        if proposal is None:
+            raise TaskStoreError("Proposal creation failed")
+        return proposal
+
+    def get_proposal(self, proposal_id: str) -> Proposal | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM proposals WHERE id=?", (proposal_id,)
+            ).fetchone()
+        return self._row_to_proposal(row) if row else None
+
+    def list_proposals(self, task_id: str | None = None) -> list[Proposal]:
+        with self._lock:
+            if task_id:
+                rows = self._conn.execute(
+                    "SELECT * FROM proposals WHERE task_id=? ORDER BY created_at",
+                    (task_id,),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM proposals ORDER BY created_at"
+                ).fetchall()
+        return [self._row_to_proposal(row) for row in rows]
+
+    @staticmethod
+    def _is_expired(expires_at: str) -> bool:
+        try:
+            expires = datetime.fromisoformat(expires_at.replace("Z", "+00:00"))
+            now = datetime.now(timezone.utc)
+            if expires.tzinfo is None:
+                expires = expires.replace(tzinfo=timezone.utc)
+            return expires <= now
+        except (TypeError, ValueError):
+            return True
+
+    def approve_proposal(
+        self, proposal_id: str, *, confirm_destructive: bool = False
+    ) -> Proposal:
+        with self._write_transaction() as connection:
+            row = connection.execute(
+                "SELECT * FROM proposals WHERE id=?", (proposal_id,)
+            ).fetchone()
+            if row is None:
+                raise TaskNotFoundError("Proposal not found")
+            proposal = self._row_to_proposal(row)
+            if proposal.rejected_at is not None:
+                raise TaskStoreError("Proposal is rejected")
+            if proposal.consumed_at is not None:
+                raise TaskStoreError("Proposal is consumed")
+            if self._is_expired(proposal.expires_at):
+                raise TaskStoreError("Proposal is expired")
+            if proposal.risk == "destructive" and confirm_destructive is not True:
+                raise TaskStoreError("Destructive approval requires confirmation")
+            if proposal.approved_at is None:
+                now = utc_now_iso()
+                connection.execute(
+                    "UPDATE proposals SET approved_at=? WHERE id=?",
+                    (now, proposal_id),
+                )
+                self._append_event_in_tx(
+                    connection,
+                    proposal.task_id,
+                    "proposal_approved",
+                    {"proposal_id": proposal_id},
+                    proposal.step_id,
+                )
+        approved = self.get_proposal(proposal_id)
+        if approved is None:
+            raise TaskStoreError("Proposal lookup failed")
+        return approved
+
+    def reject_proposal(self, proposal_id: str) -> Proposal:
+        with self._write_transaction() as connection:
+            row = connection.execute(
+                "SELECT * FROM proposals WHERE id=?", (proposal_id,)
+            ).fetchone()
+            if row is None:
+                raise TaskNotFoundError("Proposal not found")
+            proposal = self._row_to_proposal(row)
+            if proposal.approved_at is not None or proposal.consumed_at is not None:
+                raise TaskStoreError("Approved or consumed proposal cannot be rejected")
+            if proposal.rejected_at is not None:
+                return proposal
+            now = utc_now_iso()
+            connection.execute(
+                "UPDATE proposals SET rejected_at=? WHERE id=?",
+                (now, proposal_id),
+            )
+            self._append_event_in_tx(
+                connection,
+                proposal.task_id,
+                "proposal_rejected",
+                {"proposal_id": proposal_id},
+                proposal.step_id,
+            )
+        rejected = self.get_proposal(proposal_id)
+        if rejected is None:
+            raise TaskStoreError("Proposal lookup failed")
+        return rejected
+
+    def verify_proposal_hash(self, proposal_id: str, action_hash: str) -> bool:
+        proposal = self.get_proposal(proposal_id)
+        return proposal is not None and proposal.action_hash == action_hash
+
+    def consume_proposal(
+        self,
+        proposal_id: str,
+        presented_action_hash: str,
+        tool_name: str,
+        tool_version: str,
+    ):
+        with self._write_transaction() as connection:
+            row = connection.execute(
+                "SELECT * FROM proposals WHERE id=?", (proposal_id,)
+            ).fetchone()
+            if row is None:
+                raise TaskNotFoundError("Proposal not found")
+            proposal = self._row_to_proposal(row)
+            if proposal.rejected_at is not None:
+                raise TaskStoreError("Proposal is rejected")
+            if proposal.consumed_at is not None:
+                raise TaskStoreError("Proposal is already consumed")
+            if proposal.approved_at is None:
+                raise TaskStoreError("Proposal is not approved")
+            if self._is_expired(proposal.expires_at):
+                raise TaskStoreError("Proposal is expired")
+            if presented_action_hash != proposal.action_hash:
+                raise TaskStoreError("Action hash mismatch")
+            if tool_name != proposal.tool_name or tool_version != proposal.tool_version:
+                raise TaskStoreError("Tool identity mismatch")
+            now = utc_now_iso()
+            connection.execute(
+                "UPDATE proposals SET consumed_at=? WHERE id=?",
+                (now, proposal_id),
+            )
+            self._append_event_in_tx(
+                connection,
+                proposal.task_id,
+                "proposal_consumed",
+                {"proposal_id": proposal_id},
+                proposal.step_id,
+            )
+        if proposal.workspace_id is None:
+            raise TaskStoreError("Proposal workspace is missing")
+        from aegis.tool_specs import AuthorizationToken
+        return AuthorizationToken(
+            proposal_id=proposal.id,
+            tool_name=proposal.tool_name,
+            tool_version=proposal.tool_version,
+            action_hash=proposal.action_hash,
+            risk=proposal.risk,
+            data_class=proposal.data_class,
+            workspace_id=proposal.workspace_id,
+            issued_at=proposal.approved_at or utc_now_iso(),
+            expires_at=proposal.expires_at,
+        )

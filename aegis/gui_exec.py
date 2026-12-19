@@ -197,15 +197,14 @@ def gui_action_once(
     selector: GuiExecSelector,
     workspace: Path,
     *,
-    approved: bool = False,
     dry_run: bool = True,
     observation: GuiObservation | None = None,
 ) -> dict[str, Any]:
-    """One bounded GUI action step; Guardian enforces external approval."""
+    """One bounded GUI action step. Execution is handled by proposals in Phase 3."""
     if not isinstance(prompt, str) or not 1 <= len(prompt.strip()) <= 2000:
         raise ValueError("Prompt must be 1-2000 characters")
-    if type(approved) is not bool or type(dry_run) is not bool:
-        raise ValueError("approved and dry_run must be booleans")
+    if type(dry_run) is not bool:
+        raise ValueError("dry_run must be a boolean")
 
     obs = observation if observation is not None else observe_gui()
     if not obs.available:
@@ -253,18 +252,6 @@ def gui_action_once(
         base["message"] = "Dry run only: action validated but not executed."
         return base
 
-    policy = Policy(workspace)
-    registry = ToolRegistry(policy)
-    registry.register(
-        Tool(
-            "gui_execute",
-            "Execute one bounded approved GUI action",
-            "external",
-            lambda: _execute_decision(decision),
-        )
+    raise GuiActionError(
+        "GUI execution requires the separate proposal/approval system"
     )
-    result = registry.execute("gui_execute", approved=approved)
-    base["executed"] = bool(result.get("executed"))
-    base["result"] = result
-    base["message"] = "Approved bounded GUI action executed."
-    return base

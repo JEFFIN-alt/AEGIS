@@ -2,6 +2,7 @@
 
 from .models import (
     Task,
+    Proposal,
     TaskStep,
     StepIntent,
     TaskEvent,
@@ -37,6 +38,7 @@ from .engine import (
 
 __all__ = [
     "Task",
+    "Proposal",
     "TaskStep",
     "StepIntent",
     "TaskEvent",

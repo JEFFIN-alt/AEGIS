@@ -26,6 +26,10 @@ from .research_report import QwenPassageSelector, research_report
 from .guardian import PermissionDenied, Policy
 from .research import ResearchError, fetch_and_store, verify_quote
 from .agent_research import LlamaResearchSelector, research_once
+from .guardian_v2 import GuardianV2
+from .tasks.store import TaskStore
+from .tool_specs import StrictModel, ToolSpec
+from .registry import ToolRegistry
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -43,6 +47,10 @@ app = FastAPI(
 
 def workspace() -> Path:
     return Path(os.getenv("AEGIS_WORKSPACE", str(ROOT / "workspace")))
+
+
+def task_store() -> TaskStore:
+    return TaskStore(workspace() / "tasks.sqlite3")
 
 
 # ---------------------------------------------------------
@@ -167,18 +175,21 @@ class GuiActRequest(BaseModel):
 
     prompt: str = Field(min_length=1, max_length=2000)
     dry_run: StrictBool = True
-    approved: StrictBool = False
 
 
 @app.post("/agent/gui/act", dependencies=LOCAL_ONLY)
 def agent_gui_act(request: GuiActRequest):
-    """Guardian-gated bounded GUI action. dry_run=True by default."""
+    """Dry-run GUI planning. Real execution requires the proposal system."""
+    if not request.dry_run:
+        raise HTTPException(
+            410,
+            "GUI execution requires the separate proposal/approval system",
+        )
     try:
         return gui_action_once(
             request.prompt,
             LlamaGuiExecSelector(),
             workspace(),
-            approved=request.approved,
             dry_run=request.dry_run,
         )
     except PermissionDenied as exc:
@@ -341,13 +352,25 @@ def agent_research(request: AgentResearchRequest):
     """
 
     try:
-        return research_once(
-            request.prompt,
-            request.url,
-            LlamaResearchSelector(),
-            workspace(),
-            request.quote,
+        store_path = workspace() / "tasks.sqlite3"
+        store = TaskStore(store_path)
+        guardian = GuardianV2(
+            store,
+            Policy(workspace()),
+            workspace_resolver=lambda _workspace_id: workspace(),
         )
+        try:
+            return research_once(
+                request.prompt,
+                request.url,
+                LlamaResearchSelector(),
+                workspace(),
+                request.quote,
+                guardian=guardian,
+                workspace_id="default",
+            )
+        finally:
+            store.close()
 
     except ResearchError as exc:
         raise HTTPException(400, detail=str(exc)) from exc
@@ -433,6 +456,118 @@ def chat(request: ChatRequest):
 
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+
+
+class ProposalApproveRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    confirm_destructive: StrictBool = False
+
+
+class FetchUserUrlArgs(StrictModel):
+    url: str
+
+
+FETCH_USER_URL_SPEC = ToolSpec(
+    name="fetch_user_url",
+    version="1",
+    args_model=FetchUserUrlArgs,
+    risk="external",
+    data_class="public",
+    workspace_scope="none",
+    retry_safe=False,
+    idempotency="unsupported",
+    summary=lambda args: f"Fetch explicitly supplied public HTTPS URL {args.url}",
+)
+
+
+@app.get("/proposals/{proposal_id}", dependencies=LOCAL_ONLY)
+def get_proposal(proposal_id: str):
+    store = task_store()
+    try:
+        proposal = store.get_proposal(proposal_id)
+        if proposal is None:
+            raise HTTPException(404, "Proposal not found")
+        return {
+            "id": proposal.id,
+            "summary": proposal.summary,
+            "expires_at": proposal.expires_at,
+            "risk": proposal.risk,
+            "data_class": proposal.data_class,
+            "status": (
+                "rejected" if proposal.rejected_at
+                else "consumed" if proposal.consumed_at
+                else "approved" if proposal.approved_at
+                else "pending"
+            ),
+        }
+    finally:
+        store.close()
+
+
+@app.post("/proposals/{proposal_id}/approve", dependencies=LOCAL_ONLY)
+def approve_proposal(proposal_id: str, request: ProposalApproveRequest):
+    store = task_store()
+    guardian = GuardianV2(store, Policy(workspace()))
+    try:
+        proposal = guardian.approve(
+            proposal_id, confirm_destructive=request.confirm_destructive
+        )
+        return {"id": proposal.id, "status": "approved", "expires_at": proposal.expires_at}
+    except Exception as exc:
+        raise HTTPException(409, str(exc)) from exc
+    finally:
+        store.close()
+
+
+@app.post("/proposals/{proposal_id}/reject", dependencies=LOCAL_ONLY)
+def reject_proposal(proposal_id: str):
+    store = task_store()
+    guardian = GuardianV2(store, Policy(workspace()))
+    try:
+        proposal = guardian.reject(proposal_id)
+        return {"id": proposal.id, "status": "rejected"}
+    except Exception as exc:
+        raise HTTPException(409, str(exc)) from exc
+    finally:
+        store.close()
+
+
+@app.post("/proposals/{proposal_id}/execute_research", dependencies=LOCAL_ONLY)
+def execute_research_proposal(proposal_id: str):
+    store = task_store()
+    guardian = GuardianV2(
+        store,
+        Policy(workspace()),
+        workspace_resolver=lambda _workspace_id: workspace(),
+    )
+    try:
+        proposal = store.get_proposal(proposal_id)
+        if proposal is None:
+            raise HTTPException(404, "Proposal not found")
+        token = guardian.consume(
+            proposal_id,
+            proposal.args,
+            proposal.workspace_id or "default",
+            FETCH_USER_URL_SPEC,
+        )
+        registry = ToolRegistry(Policy(workspace()))
+        registry.register_typed(
+            FETCH_USER_URL_SPEC,
+            lambda url: fetch_and_store(url, workspace()),
+        )
+        source = registry.execute_authorized(
+            "fetch_user_url",
+            proposal.args,
+            token,
+            proposal.workspace_id or "default",
+        )
+        return {"status": "executed", "source": source}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(409, str(exc)) from exc
+    finally:
+        store.close()
 
 
 # ---------------------------------------------------------

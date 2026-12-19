@@ -54,9 +54,10 @@ class AuthorizationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, \
                 patch("aegis.research.fetch_public_page", return_value=page) as network:
             result = research_once("Review report", url, selector, Path(tmp))
-            self.assertEqual(result["source"]["preview"], text)
+            self.assertEqual(result["status"], "awaiting_approval")
+            self.assertIsNone(result["source"])
             selector.decide.assert_called_once_with("Review report")
-            network.assert_called_once_with(url)
+            network.assert_not_called()
 
 
 class ReliabilityTests(unittest.TestCase):
