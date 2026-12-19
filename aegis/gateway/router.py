@@ -65,7 +65,9 @@ class ModelRouter:
             return False
         if mode == "hosted_only" and provider.kind == "llama_cpp":
             return False
-        if data_class not in provider.allowed_data_classes:
+        if data_class == "secret" and provider.kind == "llama_cpp":
+            pass
+        elif data_class not in provider.allowed_data_classes:
             return False
         if provider.paid and not self.config.allow_paid_requests:
             return False

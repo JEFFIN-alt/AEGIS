@@ -121,6 +121,10 @@ Consent records are provider/data-class specific. Project and Personal hosted
 use requires a grant; revoke is immediate. Secret consent is prohibited and
 hosted Secret transfer is always denied.
 
+Phase 7 hardening verifies provider/consent API route gating, safe metadata
+without keys, grant/revoke effects, public-provider policy, paid blocking,
+and model-summary fallback without exposing Secret or deny-listed content.
+
 ## Project Health workspace and reports
 
 Project Health APIs accept `workspace_id` only. Workspace paths are resolved

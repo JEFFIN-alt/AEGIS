@@ -291,3 +291,7 @@ Project Health reports may optionally request an assisted summary. Findings
 remain deterministic and authoritative; model text is bounded, labeled
 unverified, and stored as staging along with the report. Model/provider
 failures fall back to explicit unavailable notes.
+
+Phase 7 hardening coverage includes consent grant/revoke effects, provider
+metadata without key exposure, route gating, Project Health model-summary
+validation/fallback, audit hashing, and restart-safe staged reports.

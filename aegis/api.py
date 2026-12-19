@@ -9,7 +9,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
 from fastapi.openapi.utils import get_openapi
-from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 from .brain import (
     BrainError,
@@ -665,6 +665,14 @@ class TaskCreateRequest(BaseModel):
     kind: Literal["project_health"]
     workspace_id: str = Field(max_length=64)
     inputs: dict = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_inputs(self):
+        if set(self.inputs) - {"model_summary"}:
+            raise ValueError("unsupported task inputs")
+        if "model_summary" in self.inputs and type(self.inputs["model_summary"]) is not bool:
+            raise ValueError("model_summary must be boolean")
+        return self
 
 
 @app.post("/tasks", dependencies=LOCAL_ONLY)
