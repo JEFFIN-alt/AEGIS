@@ -43,6 +43,12 @@ def start_coding_patch(engine: TaskEngine, store, guardian,
                        reason: str = "") -> dict:
     from aegis.coding.patches import validate_relative_path
 
+    if relative.endswith(".py"):
+        import ast
+        try:
+            ast.parse(new_content)
+        except SyntaxError as exc:
+            raise ValueError(f"Invalid Python syntax: {exc.msg}") from exc
     path = validate_relative_path(workspace_path, relative)
     patch = build_patch(workspace_path, relative, new_content)
     task = engine.create_task(

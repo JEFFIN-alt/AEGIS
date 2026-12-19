@@ -50,6 +50,7 @@ from .multi_research import multi_report
 from .workflows.documents_report import start_documents_report
 from .coding.workflow import WORKSPACE_APPLY_PATCH_SPEC, start_coding_patch
 from .coding.workspace_patch import apply_workspace_patch
+from .coding.workspace_patch import git_checkpoint
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -792,8 +793,8 @@ class TaskCreateRequest(BaseModel):
     def validate_inputs(self):
         allowed = {"project_health": {"model_summary"},
                    "documents_report": {"question","query","document_ids","paths","model_summary"},
-                   "coding_analysis": {"prompt","query","stacktrace","model_summary","use_model"},
-                   "coding_patch": {"prompt","path","new_content","model_summary","use_model"}}
+                   "coding_analysis": {"prompt","query","stacktrace","use_model","path"},
+                   "coding_patch": {"reason","prompt","path","new_content","expected_old_sha256"}}
         if set(self.inputs) - allowed.get(self.kind, set()):
             raise ValueError("unsupported task inputs")
         if "model_summary" in self.inputs and type(self.inputs["model_summary"]) is not bool:
@@ -835,6 +836,35 @@ def create_task(request: TaskCreateRequest):
                              "action_hash": proposal.action_hash},
                 "patch": result["patch"],
             }
+        if request.kind == "coding_analysis":
+            if "use_model" in request.inputs and type(request.inputs["use_model"]) is not bool:
+                raise HTTPException(422, "use_model must be boolean")
+            from aegis.coding.analysis import analyze_workspace
+            findings = analyze_workspace(
+                root,
+                request.inputs.get("prompt") or request.inputs.get("query") or "",
+                request.inputs.get("path"),
+                request.inputs.get("stacktrace"),
+            )
+            model_note = "Model summary: not requested"
+            if request.inputs.get("use_model", False):
+                model_note = "Model summary unavailable: model integration pending"
+            task = store.create_task("coding_analysis", request.workspace_id,
+                                     {"prompt": request.inputs.get("prompt") or request.inputs.get("query") or "",
+                                      "use_model": request.inputs.get("use_model", False)})
+            engine = TaskEngine(store)
+            engine.add_step(task.id, "static_analysis", 0, "coding.analyze", "1",
+                            {}, "read", "project")
+            engine.start_task(task.id)
+            engine.mark_step_running(task.id, "static_analysis")
+            engine.complete_step(task.id, "static_analysis", "executed",
+                                 verification={"request_hash": findings["request_hash"]})
+            engine.complete_step(task.id, "static_analysis", "verified",
+                                 verification={"request_hash": findings["request_hash"]})
+            engine.store.transition_task(task.id, "completed",
+                                         result={"findings": findings, "model_summary": model_note})
+            return {"task_id": task.id, "status": "completed",
+                    "findings": findings, "model_summary": model_note}
         if request.kind == "project_health":
             result = start_project_health(
                 TaskEngine(store), store, guardian, request.workspace_id, root,
@@ -951,6 +981,7 @@ def execute_proposal(proposal_id: str):
                 proposal.workspace_id or "default", WORKSPACE_APPLY_PATCH_SPEC,
             )
             root = resolve_workspace(proposal.workspace_id)
+            before = git_checkpoint(root)
             result = apply_workspace_patch(
                 root,
                 proposal.args["path"],
@@ -958,6 +989,7 @@ def execute_proposal(proposal_id: str):
                 proposal.args["new_content"],
                 proposal.args["new_sha256"],
             )
+            after = git_checkpoint(root)
             engine = TaskEngine(store)
             engine.store.transition_task(proposal.task_id, "verifying")
             engine.mark_step_running(proposal.task_id, "apply_patch")
@@ -968,8 +1000,10 @@ def execute_proposal(proposal_id: str):
             engine.store.transition_task(proposal.task_id, "completed",
                                          result={"run_receipt": {"workflow": "coding_patch",
                                                                 "path": result["path"],
-                                                                "sha256": result["new_sha256"]}})
-            return {"status": "executed", "result": result}
+                                                                "sha256": result["new_sha256"],
+                                                                "git_checkpoint": {"before": before, "after": after}}})
+            return {"status": "executed", "result": result,
+                    "git_checkpoint": {"before": before, "after": after}}
         if proposal.tool_name != "report.write":
             raise HTTPException(409, "Unknown typed proposal")
         guardian = GuardianV2(

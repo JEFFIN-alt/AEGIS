@@ -51,3 +51,32 @@ def apply_workspace_patch(root: Path, relative: str, expected_old_sha256: str,
         "new_sha256": new_hash, "bytes": len(written),
         "already_applied": False,
     }
+
+
+def git_checkpoint(root: Path) -> dict:
+    from aegis.commands import run_command
+
+    head = run_command("git.head", root)
+    status = run_command("git.status", root)
+    is_repo = run_command("git.is_repo", root)
+    if is_repo.returncode != 0:
+        return {
+            "is_repo": False,
+            "warning": "Workspace is not a Git repository",
+            "head": None,
+            "status": None,
+        }
+    return {
+        "is_repo": True,
+        "warning": None,
+        "head": {
+            "returncode": head.returncode,
+            "stdout_sha256": head.stdout_sha256,
+            "stdout_bytes": head.stdout_bytes,
+        },
+        "status": {
+            "returncode": status.returncode,
+            "stdout_sha256": status.stdout_sha256,
+            "stdout_bytes": status.stdout_bytes,
+        },
+    }
