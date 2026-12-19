@@ -20,6 +20,7 @@ from .brain import (
 from . import studio
 from .funding import build_registry, run_offline_demo
 from .gui import observe_gui
+from .agent_gui import LlamaGuiSelector, gui_plan_once
 from .research_report import QwenPassageSelector, research_report
 from .guardian import PermissionDenied, Policy
 from .research import ResearchError, fetch_and_store, verify_quote
@@ -135,6 +136,25 @@ def tools():
 def gui_observe():
     """Read-only foreground/top-level window metadata. No clicks or typing."""
     return observe_gui().to_dict()
+
+
+# ---------------------------------------------------------
+# AGENT GUI (BOUNDED DRY-RUN)
+# ---------------------------------------------------------
+
+class GuiAgentRequest(BaseModel):
+    prompt: str = Field(min_length=1, max_length=2000)
+
+
+@app.post("/agent/gui", dependencies=LOCAL_ONLY)
+def agent_gui(request: GuiAgentRequest):
+    """One bounded dry-run GUI planning step; never clicks or types."""
+    try:
+        return gui_plan_once(request.prompt, LlamaGuiSelector())
+    except BrainError as exc:
+        raise HTTPException(503, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, detail=str(exc)) from exc
 
 
 # ---------------------------------------------------------
