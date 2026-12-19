@@ -188,6 +188,8 @@ The coding assistant uses only bounded static reads/parsing and proposal-gated
 patch writes. Arbitrary shell, project test runners, unrestricted code execution,
 Git commits/pushes, and model-selected paths are prohibited. Patch arguments
 must be typed, confined, hash-bound, and atomically verified.
+Coding patch approval and execution are separate. Replay, expiry, wrong hash,
+wrong workspace/task, and old/new file mismatch are rejected.
 
 ## 10. Audit integrity and privacy
 

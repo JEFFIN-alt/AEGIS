@@ -48,6 +48,8 @@ from datetime import datetime
 from .doc_index import DocumentIndex
 from .multi_research import multi_report
 from .workflows.documents_report import start_documents_report
+from .coding.workflow import WORKSPACE_APPLY_PATCH_SPEC, start_coding_patch
+from .coding.workspace_patch import apply_workspace_patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -814,6 +816,25 @@ def create_task(request: TaskCreateRequest):
         workspace_resolver=lambda _id: root,
     )
     try:
+        if request.kind == "coding_patch":
+            required = {"path", "new_content", "expected_old_sha256"}
+            if not required.issubset(request.inputs):
+                raise HTTPException(422, "coding_patch requires path/new_content/expected_old_sha256")
+            result = start_coding_patch(
+                TaskEngine(store), store, guardian, request.workspace_id, root,
+                request.inputs["path"], request.inputs["new_content"],
+                request.inputs.get("reason", ""),
+            )
+            task = result["task"]
+            proposal = result["proposal"]
+            return {
+                "task_id": task.id, "status": task.status,
+                "proposal": {"proposal_id": proposal.id,
+                             "summary": proposal.summary,
+                             "expires_at": proposal.expires_at,
+                             "action_hash": proposal.action_hash},
+                "patch": result["patch"],
+            }
         if request.kind == "project_health":
             result = start_project_health(
                 TaskEngine(store), store, guardian, request.workspace_id, root,
@@ -919,6 +940,36 @@ def execute_proposal(proposal_id: str):
             raise HTTPException(404, "Proposal not found")
         if proposal.tool_name == "fetch_user_url":
             return execute_research_proposal(proposal_id)
+        if proposal.tool_name == "workspace.apply_patch":
+            guardian = GuardianV2(
+                store,
+                Policy(workspace()),
+                workspace_resolver=lambda _id: resolve_workspace(proposal.workspace_id),
+            )
+            token = guardian.consume(
+                proposal_id, proposal.args,
+                proposal.workspace_id or "default", WORKSPACE_APPLY_PATCH_SPEC,
+            )
+            root = resolve_workspace(proposal.workspace_id)
+            result = apply_workspace_patch(
+                root,
+                proposal.args["path"],
+                proposal.args["expected_old_sha256"],
+                proposal.args["new_content"],
+                proposal.args["new_sha256"],
+            )
+            engine = TaskEngine(store)
+            engine.store.transition_task(proposal.task_id, "verifying")
+            engine.mark_step_running(proposal.task_id, "apply_patch")
+            engine.complete_step(proposal.task_id, "apply_patch", "executed",
+                                 verification=result)
+            engine.complete_step(proposal.task_id, "apply_patch", "verified",
+                                 verification=result)
+            engine.store.transition_task(proposal.task_id, "completed",
+                                         result={"run_receipt": {"workflow": "coding_patch",
+                                                                "path": result["path"],
+                                                                "sha256": result["new_sha256"]}})
+            return {"status": "executed", "result": result}
         if proposal.tool_name != "report.write":
             raise HTTPException(409, "Unknown typed proposal")
         guardian = GuardianV2(

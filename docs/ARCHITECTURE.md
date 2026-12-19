@@ -330,3 +330,10 @@ stacktrace parsing, deterministic diffs, and optional strictly schema-validated
 model assistance. It never executes project code or test runners. Patch writes
 require separate proposals/approval and atomic verified application. Git
 checkpoints record read-only metadata only; they do not auto-commit or push.
+
+## 19.1 Coding patch core
+
+`coding_patch` tasks validate a workspace-relative target, read and hash the
+current file, and create a `workspace.apply_patch` proposal. Approval and
+execution are separate. Execution atomically replaces the file only after
+hash/action/workspace verification, and stages args for restart-safe replay.

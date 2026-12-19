@@ -53,6 +53,9 @@ The coding assistant performs static repository/stacktrace analysis and
 proposal-gated patch diffs. It never executes project code/tests or arbitrary
 shell commands, and never commits or pushes Git changes.
 
+The `coding_patch` core task stages a workspace.apply_patch proposal;
+workspace files change only after separate approval and execution.
+
 ## Architecture and roadmap
 
 - [Architecture](docs/ARCHITECTURE.md)

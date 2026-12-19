@@ -118,7 +118,8 @@ verified evidence, model-summary fallback and restart-safe staging.
 **Dependencies:** Phases 3-7.
 
 ## Phase 10 — Bounded Coding Assistant
-**Status:** Implemented/pending full verification.
+**Status:** 10B patch core implemented/pending full verification; model-assisted
+explanation/evaluation remain later Phase 10 work.
 
 - bounded code/workspace operations;
 - proposals and verification;
