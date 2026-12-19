@@ -117,6 +117,10 @@ Default limits are 50 hosted requests/provider/day and 200 local
 requests/day. API keys are read only from environment variables and must never
 be stored in provider configuration or audit records.
 
+Consent records are provider/data-class specific. Project and Personal hosted
+use requires a grant; revoke is immediate. Secret consent is prohibited and
+hosted Secret transfer is always denied.
+
 ## Project Health workspace and reports
 
 Project Health APIs accept `workspace_id` only. Workspace paths are resolved

@@ -781,16 +781,31 @@ class TaskStore:
         provider_id: str,
         data_class: str,
         granted: bool,
+        terms_reviewed_at: str | None = None,
         terms_version: str | None = None,
-    ) -> None:
+    ):
+        if data_class not in {"public", "project", "personal", "secret"}:
+            raise ValueError("invalid data_class")
+        if data_class == "secret":
+            raise ValueError("secret consent is not permitted")
         now = utc_now_iso()
+        if terms_reviewed_at is None:
+            terms_reviewed_at = now
+        if not isinstance(terms_reviewed_at, str) or not terms_reviewed_at.strip():
+            raise ValueError("terms_reviewed_at is required")
+        granted_at = now
         with self._write_transaction() as connection:
             connection.execute(
                 "INSERT INTO consents "
                 "(provider_id,data_class,granted,granted_at,terms_reviewed_at,terms_version) "
                 "VALUES (?,?,?,?,?,?)",
-                (provider_id, data_class, int(granted), now, now, terms_version),
+                (provider_id, data_class, int(granted), granted_at, terms_reviewed_at, terms_version),
             )
+            row = connection.execute(
+                "SELECT id,provider_id,data_class,granted,granted_at,terms_reviewed_at,terms_version "
+                "FROM consents WHERE id=last_insert_rowid()"
+            ).fetchone()
+        return dict(row) if row else None
 
     def get_consent(self, provider_id: str, data_class: str) -> bool:
         with self._lock:
@@ -800,6 +815,21 @@ class TaskStore:
                 (provider_id, data_class),
             ).fetchone()
         return bool(row and row["granted"])
+
+    def list_consents(self, provider_id: str | None = None) -> list[dict]:
+        with self._lock:
+            if provider_id:
+                rows = self._conn.execute(
+                    "SELECT provider_id,data_class,granted,granted_at,terms_reviewed_at,terms_version "
+                    "FROM consents WHERE provider_id=? ORDER BY id DESC LIMIT 200",
+                    (provider_id,),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT provider_id,data_class,granted,granted_at,terms_reviewed_at,terms_version "
+                    "FROM consents ORDER BY id DESC LIMIT 200"
+                ).fetchall()
+        return [dict(row) for row in rows]
 
     @staticmethod
     def _row_to_proposal(row: sqlite3.Row) -> Proposal:

@@ -40,6 +40,9 @@ from .workflows.project_health import (
 )
 from .appdata import get_app_data_dir
 from .verify import verify_file_exists, verify_file_sha256
+from .gateway.config import load_config
+from .gateway.router import provider_from_config
+from datetime import datetime
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -588,6 +591,75 @@ def api_list_workspaces():
     return {"workspaces": list_workspaces()}
 
 
+@app.get("/providers", dependencies=LOCAL_ONLY)
+def api_providers():
+    store = task_store()
+    try:
+        config = load_config()
+        providers = []
+        for spec in config.providers:
+            provider = provider_from_config(spec)
+            usage, cost = store.get_provider_usage(provider.id)
+            import os
+            providers.append({
+                "id": provider.id,
+                "kind": provider.kind,
+                "model": provider.model,
+                "allowed_data_classes": list(provider.allowed_data_classes),
+                "paid": provider.paid,
+                "daily_request_limit": provider.daily_request_limit,
+                "available": provider.available(),
+                "usage_today": {"requests": usage, "est_cost_usd": cost},
+                "has_key": bool(spec.api_key_env and os.getenv(spec.api_key_env)),
+            })
+        return {"providers": providers}
+    finally:
+        store.close()
+
+
+@app.get("/consents", dependencies=LOCAL_ONLY)
+def api_consents():
+    store = task_store()
+    try:
+        return {"consents": store.list_consents()}
+    finally:
+        store.close()
+
+
+class ConsentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    provider_id: str = Field(min_length=1, max_length=128)
+    data_class: Literal["public", "project", "personal"]
+    granted: StrictBool
+    terms_reviewed_at: str = Field(min_length=1)
+    terms_version: str | None = None
+
+
+@app.post("/consents", dependencies=LOCAL_ONLY)
+def api_record_consent(request: ConsentRequest):
+    config = load_config()
+    if request.provider_id not in {p.id for p in config.providers}:
+        raise HTTPException(404, "Provider not found")
+    try:
+        datetime.fromisoformat(request.terms_reviewed_at.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise HTTPException(422, "terms_reviewed_at must be an ISO timestamp") from exc
+    store = task_store()
+    try:
+        row = store.record_consent(
+            request.provider_id,
+            request.data_class,
+            request.granted,
+            request.terms_reviewed_at,
+            request.terms_version,
+        )
+        return row
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    finally:
+        store.close()
+
+
 class TaskCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     kind: Literal["project_health"]
@@ -597,8 +669,10 @@ class TaskCreateRequest(BaseModel):
 
 @app.post("/tasks", dependencies=LOCAL_ONLY)
 def create_task(request: TaskCreateRequest):
-    if request.inputs:
-        raise HTTPException(422, "inputs must be empty")
+    if set(request.inputs) - {"model_summary"}:
+        raise HTTPException(422, "unsupported task inputs")
+    if "model_summary" in request.inputs and type(request.inputs["model_summary"]) is not bool:
+        raise HTTPException(422, "model_summary must be boolean")
     try:
         root = resolve_workspace(request.workspace_id)
     except KeyError as exc:
@@ -613,7 +687,8 @@ def create_task(request: TaskCreateRequest):
     )
     try:
         result = start_project_health(
-            TaskEngine(store), store, guardian, request.workspace_id, root
+            TaskEngine(store), store, guardian, request.workspace_id, root,
+            model_summary=request.inputs.get("model_summary", False),
         )
         task = result["task"]
         proposal = result["proposal"]

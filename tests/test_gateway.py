@@ -16,6 +16,8 @@ from aegis.gateway.llama import LlamaProvider
 from aegis.gateway.openai_compat import OpenAICompatProvider
 from aegis.gateway.router import ModelRouter
 from aegis.tasks.store import TaskStore
+from aegis import api
+from pydantic import ValidationError
 
 
 class StubProvider:
@@ -134,6 +136,14 @@ class TestGateway(unittest.TestCase):
         with patch("aegis.gateway.router.time.sleep"):
             with self.assertRaises(Exception):
                 router.call("hello")
+
+    def test_consent_api_validation_and_local_only_routes(self):
+        with self.assertRaises(ValidationError):
+            api.ConsentRequest(provider_id="host", data_class="public", granted=True,
+                               terms_reviewed_at="")
+        routes = {r.path for r in api.app.routes}
+        self.assertIn("/providers", routes)
+        self.assertIn("/consents", routes)
 
 
 if __name__ == "__main__":

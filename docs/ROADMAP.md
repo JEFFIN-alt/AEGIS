@@ -83,8 +83,7 @@ atomic verified writes, and replay-safe proposal execution.
 **Dependencies:** Phases 2-5.
 
 ## Phase 7 — Privacy, Consent and Hybrid Intelligence
-
-**Status:** Planned.
+**Status:** Implemented/pending verification.
 
 - data-class enforcement;
 - consent and provider configuration;

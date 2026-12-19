@@ -286,3 +286,8 @@ calls are local-only; public hosted calls require provider configuration and
 paid opt-in is required for paid providers. Usage is limited per UTC day and
 attempts are counted atomically. Timeout/rate-limit failures have bounded
 retry; fallback is deterministic and fail-closed.
+
+Project Health reports may optionally request an assisted summary. Findings
+remain deterministic and authoritative; model text is bounded, labeled
+unverified, and stored as staging along with the report. Model/provider
+failures fall back to explicit unavailable notes.

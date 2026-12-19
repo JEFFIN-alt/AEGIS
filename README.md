@@ -23,6 +23,11 @@ separate approved isolated subsystem.
 Project Health reports use restart-safe application-data staging and atomic,
 SHA-256-verified writes. Re-executing matching report output is idempotent.
 
+Project Health supports optional `inputs.model_summary=true`. Deterministic
+findings remain authoritative; model text is labeled unverified and
+unavailable summaries fall back safely. Provider consent can be managed through
+the local `/consents` endpoints; project/personal hosted use requires consent.
+
 ## Architecture and roadmap
 
 - [Architecture](docs/ARCHITECTURE.md)
