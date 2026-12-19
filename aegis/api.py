@@ -19,6 +19,7 @@ from .brain import (
 )
 from . import studio
 from .funding import build_registry, run_offline_demo
+from .gui import observe_gui
 from .research_report import QwenPassageSelector, research_report
 from .guardian import PermissionDenied, Policy
 from .research import ResearchError, fetch_and_store, verify_quote
@@ -124,6 +125,16 @@ def tools():
     return {
         "tools": build_registry(Policy(workspace())).describe()
     }
+
+
+# ---------------------------------------------------------
+# GUI OBSERVATION (READ-ONLY)
+# ---------------------------------------------------------
+
+@app.get("/gui/observe", dependencies=LOCAL_ONLY)
+def gui_observe():
+    """Read-only foreground/top-level window metadata. No clicks or typing."""
+    return observe_gui().to_dict()
 
 
 # ---------------------------------------------------------
