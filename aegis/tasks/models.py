@@ -38,8 +38,7 @@ VALID_TASK_TRANSITIONS: dict[str, set[str]] = {
     "awaiting_approval": {"running", "cancelled", "failed", "draft"},
     "running": {
         "verifying",
-        "completed",
-        "partial",
+        "awaiting_approval",
         "failed",
         "cancelled",
         "paused",
@@ -56,8 +55,6 @@ VALID_TASK_TRANSITIONS: dict[str, set[str]] = {
     },
     "paused": {"running", "cancelled", "failed", "paused_unknown"},
     "paused_unknown": {
-        "completed",
-        "partial",
         "failed",
         "cancelled",
         "running",
@@ -68,6 +65,31 @@ VALID_TASK_TRANSITIONS: dict[str, set[str]] = {
     "failed": set(),
     "cancelled": set(),
 }
+
+VALID_STEP_TRANSITIONS: dict[str, set[str]] = {
+    "pending": {"running", "skipped"},
+    "running": {"executed", "failed", "unknown"},
+    "executed": {"verified", "unverified", "failed"},
+    "unknown": {"pending", "verified", "failed"},
+    "verified": set(),
+    "unverified": set(),
+    "failed": set(),
+    "skipped": set(),
+}
+
+TERMINAL_TASK_STATUSES = {"completed", "partial", "failed", "cancelled"}
+ACTIVE_TASK_STATUSES = {
+    "draft",
+    "awaiting_approval",
+    "running",
+    "verifying",
+    "paused",
+    "paused_unknown",
+}
+
+MAX_INPUTS_BYTES = 65_536
+MAX_ARGS_BYTES = 65_536
+MAX_EVENT_PAYLOAD_BYTES = 65_536
 
 
 def utc_now_iso() -> str:
@@ -87,6 +109,11 @@ def validate_transition(current: str, new: str) -> None:
         raise ValueError(f"Invalid task transition: {current} -> {new}")
 
 
+def validate_step_transition(current: str, new: str) -> None:
+    if new not in VALID_STEP_TRANSITIONS.get(current, set()):
+        raise ValueError(f"Invalid step transition: {current} -> {new}")
+
+
 @dataclass(frozen=True)
 class Task:
     id: str
@@ -99,6 +126,15 @@ class Task:
     error_summary: str | None
     created_at: str
     updated_at: str
+    cancel_requested_at: str | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.id, str) or not self.id.strip():
+            raise ValueError("task id must be non-empty")
+        if not isinstance(self.kind, str) or not self.kind.strip():
+            raise ValueError("task kind must be non-empty")
+        if not isinstance(self.workspace_id, str) or not self.workspace_id.strip():
+            raise ValueError("workspace_id must be non-empty")
 
 
 @dataclass(frozen=True)
@@ -119,6 +155,14 @@ class TaskStep:
     started_at: str | None
     finished_at: str | None
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.task_id, str) or not self.task_id.strip():
+            raise ValueError("task_id must be non-empty")
+        if not isinstance(self.step_id, str) or not self.step_id.strip():
+            raise ValueError("step_id must be non-empty")
+        if not isinstance(self.tool_name, str) or not self.tool_name.strip():
+            raise ValueError("tool_name must be non-empty")
+
 
 @dataclass(frozen=True)
 class StepIntent:
@@ -133,6 +177,14 @@ class StepIntent:
     reconciled_at: str | None
     reconcile_outcome: str | None
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.id, str) or not self.id.strip():
+            raise ValueError("intent id must be non-empty")
+        if not isinstance(self.task_id, str) or not self.task_id.strip():
+            raise ValueError("task_id must be non-empty")
+        if not isinstance(self.step_id, str) or not self.step_id.strip():
+            raise ValueError("step_id must be non-empty")
+
 
 @dataclass(frozen=True)
 class TaskEvent:
@@ -144,3 +196,7 @@ class TaskEvent:
     payload: dict[str, Any]
     prev_hash: str | None
     this_hash: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.task_id, str) or not self.task_id.strip():
+            raise ValueError("task_id must be non-empty")

@@ -1,8 +1,10 @@
 import sqlite3
 import tempfile
+import threading
 import unittest
 from contextlib import closing
 from pathlib import Path
+from unittest import mock
 
 from aegis.tasks import (
     InvalidTransitionError,
@@ -10,8 +12,10 @@ from aegis.tasks import (
     TaskCapExceededError,
     TaskConflictError,
     TaskEngine,
+    TaskEngineError,
     TaskNotFoundError,
     TaskStore,
+    TaskStoreError,
     canonical_json,
     canonical_sha256,
     validate_transition,
@@ -148,11 +152,18 @@ class TestTaskEngine(unittest.TestCase):
         self.assertEqual(running.status, "running")
         self.assertIsNotNone(running.started_at)
 
+        executed = self.engine.complete_step(
+            task.id,
+            "s1",
+            status="executed",
+            result_summary={"ok": True},
+            verification={"verified": True},
+        )
+        self.assertEqual(executed.status, "executed")
         done = self.engine.complete_step(
             task.id,
             "s1",
             status="verified",
-            result_summary={"ok": True},
             verification={"verified": True},
         )
         self.assertEqual(done.status, "verified")
@@ -233,6 +244,187 @@ class TestTaskEngine(unittest.TestCase):
         self.assertEqual(types[:3], ["created", "status_changed", "status_changed"])
         self.assertEqual(types[1], "status_changed")
 
+
+class TestTaskEngineHardening(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db_path = Path(self.tmp.name) / "tasks.sqlite3"
+        self.store = TaskStore(self.db_path)
+        self.addCleanup(self.store.close)
+        self.engine = TaskEngine(self.store)
+
+    def test_invalid_step_transition_rejected(self):
+        task = self.engine.create_task("k", "ws1", {})
+        self.engine.start_task(task.id)
+        self.engine.add_step(task.id, "s1", 0, "fs.read", "1", {}, "read", "project")
+        with self.assertRaises(TaskEngineError):
+            self.engine.complete_step(task.id, "s1", "verified")
+
+    def test_atomic_rollback_when_event_insert_fails(self):
+        task = self.store.create_task("k", "ws1", {})
+        original = self.store._append_event_in_tx
+
+        def fail(*args, **kwargs):
+            raise sqlite3.DatabaseError("event failure")
+
+        with mock.patch.object(self.store, "_append_event_in_tx", side_effect=fail):
+            with self.assertRaises(sqlite3.DatabaseError):
+                self.store.transition_task(task.id, "running")
+        self.assertEqual(self.store.get_task(task.id).status, "draft")
+
+    def test_close_reopen_real_database(self):
+        task = self.engine.create_task("k", "ws1", {})
+        self.engine.start_task(task.id)
+        self.store.close()
+        reopened = TaskStore(self.db_path)
+        self.addCleanup(reopened.close)
+        stored = reopened.get_task(task.id)
+        self.assertEqual(stored.status, "running")
+        self.assertTrue(reopened.verify_chain(task.id))
+
+    def test_crash_open_intent_close_reopen_per_step_resolve(self):
+        task = self.engine.create_task("k", "ws1", {})
+        self.engine.start_task(task.id)
+        self.engine.add_step(task.id, "s1", 0, "tool.x", "1", {}, "write", "project")
+        intent = self.engine.create_step_intent(task.id, "s1", "h1")
+        self.engine.mark_step_running(task.id, "s1", intent_id=intent.id)
+        self.store.close()
+
+        reopened = TaskStore(self.db_path)
+        self.addCleanup(reopened.close)
+        engine = TaskEngine(reopened)
+        engine.recover({"tool.x": lambda _i: "unknown"})
+        stored = reopened.get_task(task.id)
+        self.assertEqual(stored.status, "paused_unknown")
+        resolved = engine.resolve_paused_unknown(task.id, "not_applied", "s1")
+        self.assertEqual(resolved.status, "paused")
+
+    def test_retry_safe_false_blocks_automatic_retry(self):
+        task = self.engine.create_task("k", "ws1", {})
+        self.engine.start_task(task.id)
+        self.engine.add_step(task.id, "s1", 0, "tool.x", "1", {}, "external", "project")
+        intent = self.engine.create_step_intent(
+            task.id, "s1", "h1", retry_safe=False
+        )
+        self.engine.mark_step_running(task.id, "s1", intent_id=intent.id)
+        self.engine.recover({"tool.x": lambda _i: "not_applied"})
+        self.assertEqual(self.store.get_step(task.id, "s1").status, "pending")
+        self.assertEqual(self.store.get_task(task.id).status, "paused")
+        types = [event.event_type for event in self.store.get_events(task.id)]
+        self.assertIn("retry_blocked", types)
+
+    def test_duplicate_open_intent_rejected_and_idempotency_reuse(self):
+        task = self.engine.create_task("k", "ws1", {})
+        self.engine.add_step(task.id, "s1", 0, "tool.x", "1", {}, "read", "project")
+        first = self.engine.create_step_intent(
+            task.id,
+            "s1",
+            "h1",
+            idempotency_key="key-1",
+            idempotency="supported",
+        )
+        with self.assertRaises(TaskEngineError):
+            self.engine.create_step_intent(
+                task.id,
+                "s1",
+                "h2",
+                idempotency_key="key-2",
+                idempotency="supported",
+            )
+        reused = self.engine.create_step_intent(
+            task.id,
+            "s1",
+            "h1",
+            idempotency_key="key-1",
+            idempotency="supported",
+        )
+        self.assertEqual(reused.id, first.id)
+        with self.assertRaises(TaskEngineError):
+            self.engine.create_step_intent(
+                task.id,
+                "s1",
+                "h3",
+                idempotency_key="unsupported-key",
+                idempotency="unsupported",
+            )
+
+    def test_cancel_write_intent_defers_readonly_immediate(self):
+        write_task = self.engine.create_task("k", "ws-write", {})
+        self.engine.start_task(write_task.id)
+        self.engine.add_step(
+            write_task.id, "s1", 0, "tool.write", "1", {}, "write", "project"
+        )
+        intent = self.engine.create_step_intent(write_task.id, "s1", "h1")
+        self.engine.mark_step_running(write_task.id, "s1", intent_id=intent.id)
+        deferred = self.engine.cancel_task(write_task.id)
+        self.assertIsNotNone(deferred.cancel_requested_at)
+        self.assertEqual(deferred.status, "running")
+
+        read_task = self.engine.create_task("k", "ws-read", {})
+        self.engine.start_task(read_task.id)
+        self.engine.add_step(
+            read_task.id, "s1", 0, "fs.read", "1", {}, "read", "project"
+        )
+        cancelled = self.engine.cancel_task(read_task.id)
+        self.assertEqual(cancelled.status, "cancelled")
+
+    def test_two_store_instances_concurrent_writes(self):
+        other = TaskStore(self.db_path)
+        self.addCleanup(other.close)
+        barrier = threading.Barrier(2)
+        errors = []
+
+        def create(store, kind):
+            try:
+                barrier.wait()
+                store.create_task(kind, "ws-" + kind, {})
+            except BaseException as exc:
+                errors.append(exc)
+
+        threads = [
+            threading.Thread(target=create, args=(self.store, "a")),
+            threading.Thread(target=create, args=(other, "b")),
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(errors, [])
+        self.assertEqual(len(self.store.list_tasks()), 2)
+        for task in self.store.list_tasks():
+            self.assertTrue(self.store.verify_chain(task.id))
+
+    def test_migration_user_version_indexes_and_cancel_column(self):
+        with closing(sqlite3.connect(self.db_path)) as connection:
+            version = connection.execute("PRAGMA user_version").fetchone()[0]
+            columns = {
+                row[1]
+                for row in connection.execute("PRAGMA table_info(tasks)").fetchall()
+            }
+            indexes = {
+                row[1]
+                for row in connection.execute("PRAGMA index_list(task_events)").fetchall()
+            }
+        self.assertEqual(version, 1)
+        self.assertIn("cancel_requested_at", columns)
+        self.assertIn("idx_task_events_task_id_id", indexes)
+
+    def test_json_size_bounds_rejected(self):
+        with self.assertRaises(ValueError):
+            self.store.create_task("k", "ws1", {"data": "x" * 70_000})
+        task = self.store.create_task("k", "ws1", {})
+        with self.assertRaises(ValueError):
+            self.store.add_step(
+                task.id,
+                "s1",
+                0,
+                "tool.x",
+                "1",
+                {"data": "x" * 70_000},
+                "read",
+                "project",
+            )
 
 if __name__ == "__main__":
     unittest.main()

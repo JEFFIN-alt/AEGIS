@@ -1,4 +1,4 @@
-"""SQLite-backed persistent task store with hash-chained audit events."""
+"""SQLite-backed persistent Task Engine store."""
 from __future__ import annotations
 
 import hashlib
@@ -6,10 +6,15 @@ import json
 import sqlite3
 import threading
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
+from .migrations import migrate
 from .models import (
+    MAX_ARGS_BYTES,
+    MAX_EVENT_PAYLOAD_BYTES,
+    MAX_INPUTS_BYTES,
     StepIntent,
     Task,
     TaskEvent,
@@ -22,15 +27,15 @@ from .models import (
 
 
 class TaskStoreError(Exception):
-    """Base error for task store operations."""
+    pass
 
 
 class TaskNotFoundError(TaskStoreError):
-    """Task or step was not found."""
+    pass
 
 
 class InvalidTransitionError(TaskStoreError):
-    """Requested task state transition is not allowed."""
+    pass
 
 
 SCHEMA_SQL = """
@@ -43,6 +48,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   result_json TEXT,
   error_class TEXT,
   error_summary TEXT,
+  cancel_requested_at TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -128,24 +134,62 @@ CREATE TABLE IF NOT EXISTS consents (
 """
 
 
+_UNSET = object()
+
+
+def _json_bytes(value: Any) -> int:
+    return len(canonical_json(value).encode("utf-8"))
+
+
 class TaskStore:
     def __init__(self, db_path: Path | str) -> None:
         self.db_path = str(db_path)
         if self.db_path != ":memory:":
             Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
-        self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        self._closed = False
+        self._conn = sqlite3.connect(
+            self.db_path,
+            check_same_thread=False,
+            timeout=5.0,
+        )
         self._conn.row_factory = sqlite3.Row
         with self._lock:
-            self._conn.execute("PRAGMA foreign_keys = ON")
+            self._conn.execute("PRAGMA journal_mode=WAL")
+            self._conn.execute("PRAGMA busy_timeout=5000")
+            self._conn.execute("PRAGMA foreign_keys=ON")
+            self._conn.execute("PRAGMA synchronous=NORMAL")
             self._conn.executescript(SCHEMA_SQL)
+            migrate(self._conn)
             self._conn.commit()
 
     def close(self) -> None:
         with self._lock:
-            self._conn.close()
+            if not self._closed:
+                self._conn.close()
+                self._closed = True
 
-    # ---------------- row mappers ----------------
+    def __enter__(self) -> "TaskStore":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
+
+    def _ensure_open(self) -> None:
+        if self._closed:
+            raise TaskStoreError("TaskStore is closed")
+
+    @contextmanager
+    def _write_transaction(self) -> Iterator[sqlite3.Connection]:
+        self._ensure_open()
+        with self._lock:
+            try:
+                self._conn.execute("BEGIN IMMEDIATE")
+                yield self._conn
+                self._conn.commit()
+            except BaseException:
+                self._conn.rollback()
+                raise
 
     @staticmethod
     def _row_to_task(row: sqlite3.Row) -> Task:
@@ -160,6 +204,7 @@ class TaskStore:
             error_summary=row["error_summary"],
             created_at=row["created_at"],
             updated_at=row["updated_at"],
+            cancel_requested_at=row["cancel_requested_at"] if "cancel_requested_at" in row.keys() else None,
         )
 
     @staticmethod
@@ -175,16 +220,8 @@ class TaskStore:
             risk=row["risk"],
             data_class=row["data_class"],
             status=row["status"],
-            result_summary=(
-                json.loads(row["result_summary_json"])
-                if row["result_summary_json"]
-                else None
-            ),
-            verification=(
-                json.loads(row["verification_json"])
-                if row["verification_json"]
-                else None
-            ),
+            result_summary=json.loads(row["result_summary_json"]) if row["result_summary_json"] else None,
+            verification=json.loads(row["verification_json"]) if row["verification_json"] else None,
             intent_id=row["intent_id"],
             started_at=row["started_at"],
             finished_at=row["finished_at"],
@@ -218,7 +255,79 @@ class TaskStore:
             this_hash=row["this_hash"],
         )
 
-    # ---------------- tasks ----------------
+    def _append_event_in_tx(
+        self,
+        connection: sqlite3.Connection,
+        task_id: str,
+        event_type: str,
+        payload: dict[str, Any],
+        step_id: str | None = None,
+    ) -> TaskEvent:
+        payload_json = canonical_json(payload)
+        if len(payload_json.encode("utf-8")) > MAX_EVENT_PAYLOAD_BYTES:
+            raise ValueError("event payload exceeds bound")
+        ts = utc_now_iso()
+        row = connection.execute(
+            "SELECT this_hash FROM task_events WHERE task_id=? ORDER BY id DESC LIMIT 1",
+            (task_id,),
+        ).fetchone()
+        prev_hash = row["this_hash"] if row else None
+        hash_input = {
+            "task_id": task_id,
+            "ts": ts,
+            "event_type": event_type,
+            "step_id": step_id,
+            "payload_json": payload_json,
+        }
+        this_hash = hashlib.sha256(
+            ((prev_hash or "") + canonical_json(hash_input)).encode("utf-8")
+        ).hexdigest()
+        cur = connection.execute(
+            "INSERT INTO task_events "
+            "(task_id,ts,event_type,step_id,payload_json,prev_hash,this_hash) "
+            "VALUES (?,?,?,?,?,?,?)",
+            (task_id, ts, event_type, step_id, payload_json, prev_hash, this_hash),
+        )
+        return TaskEvent(
+            id=int(cur.lastrowid),
+            task_id=task_id,
+            ts=ts,
+            event_type=event_type,
+            step_id=step_id,
+            payload=payload,
+            prev_hash=prev_hash,
+            this_hash=this_hash,
+        )
+
+    def append_event(
+        self,
+        task_id: str,
+        event_type: str,
+        payload: dict[str, Any],
+        step_id: str | None = None,
+    ) -> TaskEvent:
+        with self._write_transaction() as connection:
+            return self._append_event_in_tx(connection, task_id, event_type, payload, step_id)
+
+    def request_cancellation(self, task_id: str) -> Task:
+        now = utc_now_iso()
+        with self._write_transaction() as connection:
+            row = connection.execute(
+                "SELECT * FROM tasks WHERE id=?", (task_id,)
+            ).fetchone()
+            if row is None:
+                raise TaskNotFoundError(f"Task not found: {task_id}")
+            connection.execute(
+                "UPDATE tasks SET cancel_requested_at=?, updated_at=? WHERE id=?",
+                (now, now, task_id),
+            )
+            self._append_event_in_tx(
+                connection,
+                task_id,
+                "cancel_requested",
+                {"reason": "open_side_effect"},
+            )
+        return self.get_task(task_id)  # type: ignore[return-value]
 
     def create_task(
         self,
@@ -233,49 +342,45 @@ class TaskStore:
             raise ValueError("workspace_id must be a non-empty string")
         if not isinstance(inputs, dict):
             raise ValueError("inputs must be a dict")
-
+        if _json_bytes(inputs) > MAX_INPUTS_BYTES:
+            raise ValueError("inputs exceed bound")
         tid = task_id or uuid.uuid4().hex
+        if not isinstance(tid, str) or not tid.strip():
+            raise ValueError("task id must be non-empty")
         now = utc_now_iso()
-        inputs_json = canonical_json(inputs)
-        with self._lock, self._conn:
-            self._conn.execute(
-                """
-                INSERT INTO tasks
-                (id, kind, status, workspace_id, inputs_json, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                (tid, kind, "draft", workspace_id, inputs_json, now, now),
+        with self._write_transaction() as connection:
+            connection.execute(
+                "INSERT INTO tasks "
+                "(id,kind,status,workspace_id,inputs_json,result_json,error_class,error_summary,cancel_requested_at,created_at,updated_at) "
+                "VALUES (?, ?, 'draft', ?, ?, NULL, NULL, NULL, NULL, ?, ?)",
+                (tid, kind, workspace_id, canonical_json(inputs), now, now),
             )
-        self.append_event(
-            tid,
-            "created",
-            {
-                "kind": kind,
-                "workspace_id": workspace_id,
-                "inputs_hash": canonical_sha256(inputs),
-            },
-        )
+            self._append_event_in_tx(
+                connection,
+                tid,
+                "created",
+                {
+                    "kind": kind,
+                    "workspace_id": workspace_id,
+                    "inputs_hash": canonical_sha256(inputs),
+                },
+            )
         return self.get_task(tid)  # type: ignore[return-value]
 
     def get_task(self, task_id: str) -> Task | None:
         with self._lock:
-            row = self._conn.execute(
-                "SELECT * FROM tasks WHERE id = ?", (task_id,)
-            ).fetchone()
+            row = self._conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
         return self._row_to_task(row) if row else None
 
     def list_tasks(self, status: str | None = None) -> list[Task]:
         with self._lock:
             if status:
                 rows = self._conn.execute(
-                    "SELECT * FROM tasks WHERE status = ? ORDER BY rowid",
-                    (status,),
+                    "SELECT * FROM tasks WHERE status=? ORDER BY rowid", (status,)
                 ).fetchall()
             else:
-                rows = self._conn.execute(
-                    "SELECT * FROM tasks ORDER BY rowid"
-                ).fetchall()
-        return [self._row_to_task(r) for r in rows]
+                rows = self._conn.execute("SELECT * FROM tasks ORDER BY rowid").fetchall()
+        return [self._row_to_task(row) for row in rows]
 
     def transition_task(
         self,
@@ -286,41 +391,33 @@ class TaskStore:
         error_class: str | None = None,
         error_summary: str | None = None,
     ) -> Task:
-        task = self.get_task(task_id)
-        if task is None:
-            raise TaskNotFoundError(f"Task not found: {task_id}")
-        try:
-            validate_transition(task.status, new_status)
-        except ValueError as exc:
-            raise InvalidTransitionError(str(exc)) from exc
-
-        now = utc_now_iso()
-        result_json = canonical_json(result) if result is not None else None
-        with self._lock, self._conn:
-            self._conn.execute(
-                """
-                UPDATE tasks
-                SET status = ?,
-                    updated_at = ?,
-                    result_json = COALESCE(?, result_json),
-                    error_class = COALESCE(?, error_class),
-                    error_summary = COALESCE(?, error_summary)
-                WHERE id = ?
-                """,
+        if result is not None and _json_bytes(result) > MAX_EVENT_PAYLOAD_BYTES:
+            raise ValueError("result exceeds bound")
+        with self._write_transaction() as connection:
+            row = connection.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+            if row is None:
+                raise TaskNotFoundError(f"Task not found: {task_id}")
+            task = self._row_to_task(row)
+            try:
+                validate_transition(task.status, new_status)
+            except ValueError as exc:
+                raise InvalidTransitionError(str(exc)) from exc
+            now = utc_now_iso()
+            result_json = canonical_json(result) if result is not None else None
+            connection.execute(
+                "UPDATE tasks SET status=?, updated_at=?, "
+                "result_json=COALESCE(?, result_json), "
+                "error_class=COALESCE(?, error_class), "
+                "error_summary=COALESCE(?, error_summary) WHERE id=?",
                 (new_status, now, result_json, error_class, error_summary, task_id),
             )
-        self.append_event(
-            task_id,
-            "status_changed",
-            {
-                "from": task.status,
-                "to": new_status,
-                "error_class": error_class,
-            },
-        )
+            self._append_event_in_tx(
+                connection,
+                task_id,
+                "status_changed",
+                {"from": task.status, "to": new_status, "error_class": error_class},
+            )
         return self.get_task(task_id)  # type: ignore[return-value]
-
-    # ---------------- steps ----------------
 
     def add_step(
         self,
@@ -333,68 +430,54 @@ class TaskStore:
         risk: str,
         data_class: str,
     ) -> TaskStep:
-        if self.get_task(task_id) is None:
-            raise TaskNotFoundError(f"Task not found: {task_id}")
         if not isinstance(args, dict):
             raise ValueError("args must be a dict")
-        args_hash = canonical_sha256(args)
-        with self._lock, self._conn:
-            self._conn.execute(
-                """
-                INSERT INTO task_steps
-                (task_id, step_id, order_index, tool_name, tool_version,
-                 args_json, args_hash, risk, data_class, status)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    task_id,
-                    step_id,
-                    order_index,
-                    tool_name,
-                    tool_version,
-                    canonical_json(args),
-                    args_hash,
-                    risk,
-                    data_class,
-                    "pending",
-                ),
+        if _json_bytes(args) > MAX_ARGS_BYTES:
+            raise ValueError("args exceed bound")
+        with self._write_transaction() as connection:
+            if connection.execute("SELECT 1 FROM tasks WHERE id=?", (task_id,)).fetchone() is None:
+                raise TaskNotFoundError(f"Task not found: {task_id}")
+            args_hash = canonical_sha256(args)
+            connection.execute(
+                "INSERT INTO task_steps "
+                "(task_id,step_id,order_index,tool_name,tool_version,args_json,args_hash,risk,data_class,status) "
+                "VALUES (?,?,?,?,?,?,?,?,?, 'pending')",
+                (task_id, step_id, order_index, tool_name, tool_version, canonical_json(args), args_hash, risk, data_class),
             )
-        self.append_event(
-            task_id,
-            "step_added",
-            {
-                "step_id": step_id,
-                "tool_name": tool_name,
-                "tool_version": tool_version,
-                "args_hash": args_hash,
-                "risk": risk,
-                "data_class": data_class,
-            },
-            step_id=step_id,
-        )
+            self._append_event_in_tx(
+                connection,
+                task_id,
+                "step_added",
+                {
+                    "step_id": step_id,
+                    "tool_name": tool_name,
+                    "tool_version": tool_version,
+                    "args_hash": args_hash,
+                    "risk": risk,
+                    "data_class": data_class,
+                },
+                step_id,
+            )
         return self.get_step(task_id, step_id)  # type: ignore[return-value]
 
     def get_step(self, task_id: str, step_id: str) -> TaskStep | None:
         with self._lock:
             row = self._conn.execute(
-                "SELECT * FROM task_steps WHERE task_id = ? AND step_id = ?",
-                (task_id, step_id),
+                "SELECT * FROM task_steps WHERE task_id=? AND step_id=?", (task_id, step_id)
             ).fetchone()
         return self._row_to_step(row) if row else None
 
     def get_steps(self, task_id: str) -> list[TaskStep]:
         with self._lock:
             rows = self._conn.execute(
-                "SELECT * FROM task_steps WHERE task_id = ? ORDER BY order_index",
-                (task_id,),
+                "SELECT * FROM task_steps WHERE task_id=? ORDER BY order_index", (task_id,)
             ).fetchall()
-        return [self._row_to_step(r) for r in rows]
+        return [self._row_to_step(row) for row in rows]
 
     def count_steps(self, task_id: str) -> int:
         with self._lock:
             row = self._conn.execute(
-                "SELECT COUNT(*) AS n FROM task_steps WHERE task_id = ?",
-                (task_id,),
+                "SELECT COUNT(*) AS n FROM task_steps WHERE task_id=?", (task_id,)
             ).fetchone()
         return int(row["n"])
 
@@ -404,50 +487,59 @@ class TaskStore:
         step_id: str,
         *,
         status: str | None = None,
-        started_at: str | None = None,
-        finished_at: str | None = None,
+        started_at: Any = _UNSET,
+        finished_at: Any = _UNSET,
         result_summary: dict[str, Any] | None = None,
         verification: dict[str, Any] | None = None,
         intent_id: str | None = None,
+        event_type: str | None = None,
+        event_payload: dict[str, Any] | None = None,
     ) -> TaskStep:
-        step = self.get_step(task_id, step_id)
-        if step is None:
-            raise TaskNotFoundError(f"Step not found: {task_id}/{step_id}")
-
-        fields: list[str] = []
-        params: list[Any] = []
-        if status is not None:
-            fields.append("status = ?")
-            params.append(status)
-        if started_at is not None:
-            fields.append("started_at = ?")
-            params.append(started_at)
-        if finished_at is not None:
-            fields.append("finished_at = ?")
-            params.append(finished_at)
-        if result_summary is not None:
-            fields.append("result_summary_json = ?")
-            params.append(canonical_json(result_summary))
-        if verification is not None:
-            fields.append("verification_json = ?")
-            params.append(canonical_json(verification))
-        if intent_id is not None:
-            fields.append("intent_id = ?")
-            params.append(intent_id)
-
-        if not fields:
-            return step
-
-        params.extend([task_id, step_id])
-        with self._lock, self._conn:
-            self._conn.execute(
-                f"UPDATE task_steps SET {', '.join(fields)} "
-                "WHERE task_id = ? AND step_id = ?",
-                params,
-            )
+        with self._write_transaction() as connection:
+            row = connection.execute(
+                "SELECT * FROM task_steps WHERE task_id=? AND step_id=?", (task_id, step_id)
+            ).fetchone()
+            if row is None:
+                raise TaskNotFoundError(f"Step not found: {task_id}/{step_id}")
+            fields: list[str] = []
+            params: list[Any] = []
+            if status is not None:
+                fields.append("status=?")
+                params.append(status)
+            if started_at is not _UNSET:
+                fields.append("started_at=?")
+                params.append(started_at)
+            if finished_at is not _UNSET:
+                fields.append("finished_at=?")
+                params.append(finished_at)
+            if result_summary is not None:
+                if _json_bytes(result_summary) > MAX_EVENT_PAYLOAD_BYTES:
+                    raise ValueError("result_summary exceeds bound")
+                fields.append("result_summary_json=?")
+                params.append(canonical_json(result_summary))
+            if verification is not None:
+                if _json_bytes(verification) > MAX_EVENT_PAYLOAD_BYTES:
+                    raise ValueError("verification exceeds bound")
+                fields.append("verification_json=?")
+                params.append(canonical_json(verification))
+            if intent_id is not None:
+                fields.append("intent_id=?")
+                params.append(intent_id)
+            if fields:
+                params.extend([task_id, step_id])
+                connection.execute(
+                    f"UPDATE task_steps SET {', '.join(fields)} WHERE task_id=? AND step_id=?",
+                    params,
+                )
+            if event_type:
+                self._append_event_in_tx(
+                    connection,
+                    task_id,
+                    event_type,
+                    event_payload or {},
+                    step_id,
+                )
         return self.get_step(task_id, step_id)  # type: ignore[return-value]
-
-    # ---------------- intents ----------------
 
     def create_intent(
         self,
@@ -461,160 +553,188 @@ class TaskStore:
     ) -> StepIntent:
         intent_id = uuid.uuid4().hex
         now = utc_now_iso()
-        with self._lock, self._conn:
-            self._conn.execute(
-                """
-                INSERT INTO step_intents
-                (id, task_id, step_id, action_hash, idempotency_key,
-                 retry_safe, idempotency, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    intent_id,
-                    task_id,
-                    step_id,
-                    action_hash,
-                    idempotency_key,
-                    int(retry_safe),
-                    idempotency,
-                    now,
-                ),
+        with self._write_transaction() as connection:
+            connection.execute(
+                "INSERT INTO step_intents "
+                "(id,task_id,step_id,action_hash,idempotency_key,retry_safe,idempotency,created_at) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                (intent_id, task_id, step_id, action_hash, idempotency_key, int(retry_safe), idempotency, now),
             )
-            self._conn.execute(
-                "UPDATE task_steps SET intent_id = ? "
-                "WHERE task_id = ? AND step_id = ?",
+            connection.execute(
+                "UPDATE task_steps SET intent_id=? WHERE task_id=? AND step_id=?",
                 (intent_id, task_id, step_id),
             )
-        self.append_event(
-            task_id,
-            "intent_created",
-            {
-                "intent_id": intent_id,
-                "step_id": step_id,
-                "action_hash": action_hash,
-                "idempotency": idempotency,
-            },
-            step_id=step_id,
-        )
+            self._append_event_in_tx(
+                connection,
+                task_id,
+                "intent_created",
+                {
+                    "intent_id": intent_id,
+                    "step_id": step_id,
+                    "action_hash": action_hash,
+                    "idempotency": idempotency,
+                },
+                step_id,
+            )
         return self.get_intent(intent_id)  # type: ignore[return-value]
 
     def get_intent(self, intent_id: str) -> StepIntent | None:
         with self._lock:
+            row = self._conn.execute("SELECT * FROM step_intents WHERE id=?", (intent_id,)).fetchone()
+        return self._row_to_intent(row) if row else None
+
+    def find_intent_by_idempotency(
+        self, task_id: str, step_id: str, key: str
+    ) -> StepIntent | None:
+        with self._lock:
             row = self._conn.execute(
-                "SELECT * FROM step_intents WHERE id = ?", (intent_id,)
+                "SELECT * FROM step_intents "
+                "WHERE task_id=? AND step_id=? AND idempotency_key=? "
+                "ORDER BY created_at DESC LIMIT 1",
+                (task_id, step_id, key),
             ).fetchone()
         return self._row_to_intent(row) if row else None
+
+    def count_open_intents(self, task_id: str, step_id: str) -> int:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS n FROM step_intents "
+                "WHERE task_id=? AND step_id=? AND reconciled_at IS NULL",
+                (task_id, step_id),
+            ).fetchone()
+        return int(row["n"])
 
     def get_open_intents(self, task_id: str | None = None) -> list[StepIntent]:
         with self._lock:
             if task_id:
                 rows = self._conn.execute(
-                    "SELECT * FROM step_intents "
-                    "WHERE reconciled_at IS NULL AND task_id = ?",
+                    "SELECT * FROM step_intents WHERE reconciled_at IS NULL AND task_id=?",
                     (task_id,),
                 ).fetchall()
             else:
                 rows = self._conn.execute(
                     "SELECT * FROM step_intents WHERE reconciled_at IS NULL"
                 ).fetchall()
-        return [self._row_to_intent(r) for r in rows]
+        return [self._row_to_intent(row) for row in rows]
 
     def reconcile_intent(self, intent_id: str, outcome: str) -> StepIntent:
         if outcome not in {"completed", "not_applied", "unknown"}:
             raise ValueError("invalid reconcile outcome")
-        intent = self.get_intent(intent_id)
-        if intent is None:
-            raise TaskNotFoundError(f"Intent not found: {intent_id}")
-        now = utc_now_iso()
-        with self._lock, self._conn:
-            self._conn.execute(
-                "UPDATE step_intents "
-                "SET reconciled_at = ?, reconcile_outcome = ? WHERE id = ?",
+        with self._write_transaction() as connection:
+            row = connection.execute("SELECT * FROM step_intents WHERE id=?", (intent_id,)).fetchone()
+            if row is None:
+                raise TaskNotFoundError(f"Intent not found: {intent_id}")
+            intent = self._row_to_intent(row)
+            now = utc_now_iso()
+            connection.execute(
+                "UPDATE step_intents SET reconciled_at=?, reconcile_outcome=? WHERE id=?",
                 (now, outcome, intent_id),
             )
-        self.append_event(
-            intent.task_id,
-            "intent_reconciled",
-            {"intent_id": intent_id, "outcome": outcome},
-            step_id=intent.step_id,
-        )
+            self._append_event_in_tx(
+                connection,
+                intent.task_id,
+                "intent_reconciled",
+                {"intent_id": intent_id, "outcome": outcome},
+                intent.step_id,
+            )
         return self.get_intent(intent_id)  # type: ignore[return-value]
 
-    # ---------------- events ----------------
-
-    def append_event(
+    def complete_step(
         self,
         task_id: str,
-        event_type: str,
-        payload: dict[str, Any],
-        step_id: str | None = None,
-    ) -> TaskEvent:
-        ts = utc_now_iso()
-        payload_json = canonical_json(payload)
-        with self._lock, self._conn:
-            row = self._conn.execute(
-                "SELECT this_hash FROM task_events "
-                "WHERE task_id = ? ORDER BY id DESC LIMIT 1",
-                (task_id,),
+        step_id: str,
+        status: str,
+        *,
+        result_summary: dict[str, Any] | None = None,
+        verification: dict[str, Any] | None = None,
+    ) -> TaskStep:
+        if result_summary is not None and _json_bytes(result_summary) > MAX_EVENT_PAYLOAD_BYTES:
+            raise ValueError("result_summary exceeds bound")
+        if verification is not None and _json_bytes(verification) > MAX_EVENT_PAYLOAD_BYTES:
+            raise ValueError("verification exceeds bound")
+        with self._write_transaction() as connection:
+            row = connection.execute(
+                "SELECT * FROM task_steps WHERE task_id=? AND step_id=?", (task_id, step_id)
             ).fetchone()
-            prev_hash = row["this_hash"] if row else None
-            hash_input = {
-                "task_id": task_id,
-                "ts": ts,
-                "event_type": event_type,
-                "step_id": step_id,
-                "payload_json": payload_json,
-            }
-            this_hash = hashlib.sha256(
-                ((prev_hash or "") + canonical_json(hash_input)).encode("utf-8")
-            ).hexdigest()
-            cur = self._conn.execute(
-                """
-                INSERT INTO task_events
-                (task_id, ts, event_type, step_id, payload_json, prev_hash, this_hash)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                (task_id, ts, event_type, step_id, payload_json, prev_hash, this_hash),
+            if row is None:
+                raise TaskNotFoundError(f"Step not found: {task_id}/{step_id}")
+            now = utc_now_iso()
+            connection.execute(
+                "UPDATE task_steps SET status=?, finished_at=?, "
+                "result_summary_json=?, verification_json=? "
+                "WHERE task_id=? AND step_id=?",
+                (
+                    status,
+                    now,
+                    canonical_json(result_summary) if result_summary is not None else None,
+                    canonical_json(verification) if verification is not None else None,
+                    task_id,
+                    step_id,
+                ),
             )
-            event_id = int(cur.lastrowid)
-        return TaskEvent(
-            id=event_id,
-            task_id=task_id,
-            ts=ts,
-            event_type=event_type,
-            step_id=step_id,
-            payload=payload,
-            prev_hash=prev_hash,
-            this_hash=this_hash,
-        )
+            if status in {"executed", "verified"}:
+                intents = connection.execute(
+                    "SELECT * FROM step_intents "
+                    "WHERE task_id=? AND step_id=? AND reconciled_at IS NULL",
+                    (task_id, step_id),
+                ).fetchall()
+                for intent_row in intents:
+                    intent = self._row_to_intent(intent_row)
+                    connection.execute(
+                        "UPDATE step_intents SET reconciled_at=?, reconcile_outcome=? WHERE id=?",
+                        (now, "completed", intent.id),
+                    )
+                    self._append_event_in_tx(
+                        connection,
+                        task_id,
+                        "intent_reconciled",
+                        {"intent_id": intent.id, "outcome": "completed"},
+                        step_id,
+                    )
+            self._append_event_in_tx(
+                connection,
+                task_id,
+                "step_completed",
+                {"status": status, "verification": verification},
+                step_id,
+            )
+        return self.get_step(task_id, step_id)  # type: ignore[return-value]
 
-    def get_events(self, task_id: str) -> list[TaskEvent]:
-        with self._lock:
-            rows = self._conn.execute(
-                "SELECT * FROM task_events WHERE task_id = ? ORDER BY id ASC",
-                (task_id,),
-            ).fetchall()
-        return [self._row_to_event(r) for r in rows]
+    def get_events(self, task_id: str, limit: int | None = None) -> list[TaskEvent]:
+        if limit is not None:
+            if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+                raise ValueError("limit must be a positive integer")
+            with self._lock:
+                rows = self._conn.execute(
+                    "SELECT * FROM (SELECT * FROM task_events WHERE task_id=? ORDER BY id DESC LIMIT ?) "
+                    "ORDER BY id ASC",
+                    (task_id, limit),
+                ).fetchall()
+        else:
+            with self._lock:
+                rows = self._conn.execute(
+                    "SELECT * FROM task_events WHERE task_id=? ORDER BY id ASC", (task_id,)
+                ).fetchall()
+        return [self._row_to_event(row) for row in rows]
 
     def verify_chain(self, task_id: str) -> bool:
         with self._lock:
             rows = self._conn.execute(
-                "SELECT * FROM task_events WHERE task_id = ? ORDER BY id ASC",
-                (task_id,),
+                "SELECT * FROM task_events WHERE task_id=? ORDER BY id ASC", (task_id,)
             ).fetchall()
         prev = None
-        for r in rows:
+        for row in rows:
             hash_input = {
-                "task_id": r["task_id"],
-                "ts": r["ts"],
-                "event_type": r["event_type"],
-                "step_id": r["step_id"],
-                "payload_json": r["payload_json"],
+                "task_id": row["task_id"],
+                "ts": row["ts"],
+                "event_type": row["event_type"],
+                "step_id": row["step_id"],
+                "payload_json": row["payload_json"],
             }
             expected = hashlib.sha256(
                 ((prev or "") + canonical_json(hash_input)).encode("utf-8")
             ).hexdigest()
-            if r["prev_hash"] != prev or r["this_hash"] != expected:
+            if row["prev_hash"] != prev or row["this_hash"] != expected:
                 return False
-            prev = r["this_hash"]
+            prev = row["this_hash"]
         return True
