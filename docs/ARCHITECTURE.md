@@ -257,3 +257,16 @@ separate proposal/approval operations. Proposals contain normalized typed
 arguments and exact tool/action identity. Approval is separate from proposal
 creation and is consumed once. `dry_run=false` GUI execution and model-selected
 research do not execute inline; they require the proposal/approval lifecycle.
+
+## 15. Project Health Report
+
+Phase 5 adds a fixed, offline, read-only Project Health workflow. Workspaces
+are selected by `workspace_id` and resolved through local workspace
+configuration; API requests do not accept raw workspace paths. Reports are
+written only after separate approval to application data under
+`reports/<workspace_id>/<task_id>/`.
+
+Deterministic checks cover structure, documentation, dependencies, CI, test
+detection, large files, secret-pattern locations, and allowlisted Git metadata.
+Test detection is not test execution. Report evidence is bounded and excludes
+raw private document/secret contents. No model or provider is used.

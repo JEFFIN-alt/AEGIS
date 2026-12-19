@@ -58,7 +58,7 @@ not yet hardened.
 
 ## Phase 5 — Project Health Report
 
-**Status:** Planned.
+**Status:** Implemented/pending verification.
 
 - fixed read-only deterministic Python workflow;
 - structure, README, LICENSE, dependencies, CI, test detection;

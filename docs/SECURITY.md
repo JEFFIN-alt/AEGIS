@@ -108,6 +108,17 @@ Approval cannot be supplied in proposal creation or model output. Proposal
 execution verifies tool identity, workspace, action hash, expiry, and token
 context before invocation.
 
+## Project Health workspace and reports
+
+Project Health APIs accept `workspace_id` only. Workspace paths are resolved
+from local configuration and canonicalized; linked or escaping workspace roots
+are rejected. Inspection is read-only and deny-lists sensitive files.
+Secret-pattern findings contain path, line, and pattern identifier only,
+never matched text.
+
+Reports are written under application data only through the approval-gated
+`report.write` tool. Test discovery never invokes project test runners.
+
 ## 7. Data classes and provider policy
 
 | Data class | Default handling | Hosted provider | Local provider |

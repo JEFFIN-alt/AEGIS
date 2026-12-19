@@ -3,6 +3,7 @@
 import os
 import re
 from pathlib import Path
+from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse
@@ -30,6 +31,15 @@ from .guardian_v2 import GuardianV2
 from .tasks.store import TaskStore
 from .tool_specs import StrictModel, ToolSpec
 from .registry import ToolRegistry
+from .tasks.engine import TaskEngine
+from .workspaces import list_workspaces, resolve_workspace
+from .workflows.project_health import (
+    PROJECT_HEALTH_REPORTS,
+    REPORT_WRITE_SPEC,
+    start_project_health,
+    write_project_health_report,
+)
+from .verify import verify_file_exists, verify_file_sha256
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -50,7 +60,10 @@ def workspace() -> Path:
 
 
 def task_store() -> TaskStore:
-    return TaskStore(workspace() / "tasks.sqlite3")
+    if os.getenv("AEGIS_TASKS_DB"):
+        return TaskStore(Path(os.getenv("AEGIS_TASKS_DB")))
+    from .appdata import get_app_data_dir
+    return TaskStore(get_app_data_dir() / "tasks.sqlite3")
 
 
 # ---------------------------------------------------------
@@ -562,6 +575,175 @@ def execute_research_proposal(proposal_id: str):
             proposal.workspace_id or "default",
         )
         return {"status": "executed", "source": source}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(409, str(exc)) from exc
+    finally:
+        store.close()
+
+
+@app.get("/workspaces", dependencies=LOCAL_ONLY)
+def api_list_workspaces():
+    return {"workspaces": list_workspaces()}
+
+
+class TaskCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["project_health"]
+    workspace_id: str = Field(max_length=64)
+    inputs: dict = Field(default_factory=dict)
+
+
+@app.post("/tasks", dependencies=LOCAL_ONLY)
+def create_task(request: TaskCreateRequest):
+    if request.inputs:
+        raise HTTPException(422, "inputs must be empty")
+    try:
+        root = resolve_workspace(request.workspace_id)
+    except KeyError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    store = task_store()
+    guardian = GuardianV2(
+        store,
+        Policy(workspace()),
+        workspace_resolver=lambda _id: root,
+    )
+    try:
+        result = start_project_health(
+            TaskEngine(store), store, guardian, request.workspace_id, root
+        )
+        task = result["task"]
+        proposal = result["proposal"]
+        return {
+            "task_id": task.id,
+            "status": task.status,
+            "proposal": {
+                "proposal_id": proposal.id,
+                "summary": proposal.summary,
+                "expires_at": proposal.expires_at,
+                "action_hash": proposal.action_hash,
+            },
+            "read_findings_summary": result["read_findings_summary"],
+        }
+    finally:
+        store.close()
+
+
+@app.get("/tasks", dependencies=LOCAL_ONLY)
+def list_tasks():
+    store = task_store()
+    try:
+        return {"tasks": [
+            {
+                "id": task.id,
+                "kind": task.kind,
+                "status": task.status,
+                "workspace_id": task.workspace_id,
+                "created_at": task.created_at,
+                "updated_at": task.updated_at,
+            }
+            for task in store.list_tasks()
+        ]}
+    finally:
+        store.close()
+
+
+@app.get("/tasks/{task_id}", dependencies=LOCAL_ONLY)
+def task_details(task_id: str):
+    store = task_store()
+    try:
+        task = store.get_task(task_id)
+        if task is None:
+            raise HTTPException(404, "Task not found")
+        steps = [
+            {
+                "step_id": step.step_id,
+                "tool_name": step.tool_name,
+                "status": step.status,
+                "risk": step.risk,
+                "data_class": step.data_class,
+                "verification": step.verification,
+                "result_summary": step.result_summary,
+            }
+            for step in store.get_steps(task_id)
+        ]
+        proposals = [
+            {
+                "id": p.id,
+                "summary": p.summary,
+                "expires_at": p.expires_at,
+                "risk": p.risk,
+                "data_class": p.data_class,
+            }
+            for p in store.list_proposals(task_id)
+        ]
+        return {"task": task, "steps": steps, "proposals": proposals}
+    finally:
+        store.close()
+
+
+@app.post("/tasks/{task_id}/cancel", dependencies=LOCAL_ONLY)
+def cancel_task(task_id: str):
+    store = task_store()
+    try:
+        task = TaskEngine(store).cancel_task(task_id)
+        return {"task_id": task.id, "status": task.status}
+    finally:
+        store.close()
+
+
+@app.post("/proposals/{proposal_id}/execute", dependencies=LOCAL_ONLY)
+def execute_proposal(proposal_id: str):
+    store = task_store()
+    try:
+        proposal = store.get_proposal(proposal_id)
+        if proposal is None:
+            raise HTTPException(404, "Proposal not found")
+        if proposal.tool_name == "fetch_user_url":
+            return execute_research_proposal(proposal_id)
+        if proposal.tool_name != "report.write":
+            raise HTTPException(409, "Unknown typed proposal")
+        guardian = GuardianV2(
+            store,
+            Policy(workspace()),
+            workspace_resolver=lambda _id: resolve_workspace(proposal.workspace_id),
+        )
+        token = guardian.consume(
+            proposal_id, proposal.args,
+            proposal.workspace_id or "default", REPORT_WRITE_SPEC
+        )
+        txt_json = PROJECT_HEALTH_REPORTS.get(proposal.task_id)
+        if txt_json is None:
+            raise HTTPException(409, "Report content unavailable")
+        txt, js = txt_json
+        registry = ToolRegistry(Policy(workspace()))
+        registry.register_typed(
+            REPORT_WRITE_SPEC,
+            lambda **args: write_project_health_report(
+                txt_content=txt, json_content=js, **args
+            ),
+        )
+        written = registry.execute_authorized(
+            "report.write", proposal.args, token,
+            proposal.workspace_id or "default",
+        )
+        txt_path = Path(written["txt_path"])
+        json_path = Path(written["json_path"])
+        if not verify_file_exists(txt_path).verified or not verify_file_sha256(txt_path, written["txt_sha256"]).verified:
+            raise HTTPException(500, "Text report verification failed")
+        if not verify_file_exists(json_path).verified or not verify_file_sha256(json_path, written["json_sha256"]).verified:
+            raise HTTPException(500, "JSON report verification failed")
+        engine = TaskEngine(store)
+        engine.store.transition_task(proposal.task_id, "verifying")
+        engine.complete_step(proposal.task_id, "write_report", "verified",
+                             verification={"txt_sha256": written["txt_sha256"], "json_sha256": written["json_sha256"]})
+        engine.store.transition_task(proposal.task_id, "completed",
+                                     result={"run_receipt": {"workflow": "project_health", "model": None,
+                                                             "providers": [], "approvals": 1}})
+        return {"status": "executed", "files": written}
     except HTTPException:
         raise
     except Exception as exc:

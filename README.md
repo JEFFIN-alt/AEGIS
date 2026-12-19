@@ -8,6 +8,18 @@ The offline funding demo is a separate example. Model evaluation stays in
 Experimental GUI observation and bounded action endpoints were added for
 Windows; see the GUI section below. They are not production-ready.
 
+## Project Health Report
+
+Configure workspaces in `workspaces.toml` (or `AEGIS_WORKSPACES_FILE`) using
+`[[workspaces]] id = "..." path = "..." description = "..."` entries. Start a
+deterministic offline report with `POST /tasks` using `kind`,
+`workspace_id`, and no raw path. The task remains awaiting approval; approve
+the report proposal separately, then execute `POST /proposals/{id}/execute`.
+Reports are stored under AEGIS application data.
+
+Test files are detected but never executed; project test execution requires a
+separate approved isolated subsystem.
+
 ## Architecture and roadmap
 
 - [Architecture](docs/ARCHITECTURE.md)
