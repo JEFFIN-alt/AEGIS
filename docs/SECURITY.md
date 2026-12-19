@@ -169,6 +169,10 @@ from environment variables, are never logged or stored, and public metadata
 works without one. Redirects, arbitrary hosts, and model-selected URLs are
 prohibited.
 
+GitHub monitor digest/state crashes are reconciled from persisted pending
+intents. State advances only after digest files exist and verify; tokens remain
+environment-only and are never written to state, digests, or error output.
+
 ## 9. Audit integrity and privacy
 
 Audit records must not contain secrets, credentials, matched secret values,

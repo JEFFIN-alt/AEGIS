@@ -297,6 +297,11 @@ digests, and per-run status records are local. The first run establishes a
 baseline without flooding; later runs create digests only for newly seen IDs.
 Monitoring does not modify repositories or invoke models.
 
+Digest/state updates use a persisted pending digest intent. Reconciliation
+regenerates or verifies digest files and only then advances last_seen and
+ETag/Last-Modified state, making crashes before or after file materialization
+safe and idempotent.
+
 Project Health reports may optionally request an assisted summary. Findings
 remain deterministic and authoritative; model text is bounded, labeled
 unverified, and stored as staging along with the report. Model/provider

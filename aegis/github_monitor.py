@@ -85,15 +85,73 @@ def write_digest(monitor_id: str, repo: str, event_type: str,
     json_path = base / "digest.json"
     txt_temp = base / f".digest.txt.{uuid.uuid4().hex}.tmp"
     json_temp = base / f".digest.json.{uuid.uuid4().hex}.tmp"
-    txt_temp.write_text(text, encoding="utf-8")
-    json_temp.write_text(js, encoding="utf-8")
+    txt_temp.write_bytes(text.encode("utf-8"))
+    json_temp.write_bytes(js.encode("utf-8"))
     os.replace(txt_temp, txt_path)
     os.replace(json_temp, json_path)
     return base
 
 
+def digest_content(monitor_id: str, repo: str, event_type: str,
+                   items: list[dict], stamp: str) -> tuple[str, str]:
+    text_lines = [
+        "AEGIS GitHub Monitor Digest",
+        f"Monitor: {monitor_id}",
+        f"Repository: {repo}",
+        f"Event: {event_type}",
+        f"Generated UTC: {stamp}",
+        f"New items: {len(items)}",
+        "Metadata only; no repository modification.",
+        "",
+    ]
+    for item in items:
+        text_lines.append(
+            f"- [{item.get('number')}] {item.get('title')} "
+            f"{item.get('url')} (id={item.get('id')}, {item.get('timestamp')})"
+        )
+    text = "\n".join(text_lines) + "\n"
+    manifest = {
+        "monitor_id": monitor_id, "repo": repo, "event_type": event_type,
+        "generated_at": stamp, "count": len(items), "items": items,
+        "metadata_only": True,
+    }
+    return text, json.dumps(manifest, sort_keys=True, indent=2, ensure_ascii=False)
+
+
+def reconcile_pending(store: MonitorStore, monitor_id: str, event_type: str) -> bool:
+    pending = store.get_pending(monitor_id, event_type)
+    if not pending:
+        return True
+    base = Path(pending["digest_path"])
+    txt_path = base / "digest.txt"
+    json_path = base / "digest.json"
+    if not txt_path.is_file() or not json_path.is_file():
+        items = json.loads(pending["items_json"])
+        text, js = digest_content(monitor_id, pending["repo"], event_type,
+                                  items, pending["stamp"])
+        base.mkdir(parents=True, exist_ok=True)
+        txt_temp = base / f".digest.txt.{uuid.uuid4().hex}.tmp"
+        json_temp = base / f".digest.json.{uuid.uuid4().hex}.tmp"
+        txt_temp.write_bytes(text.encode("utf-8"))
+        json_temp.write_bytes(js.encode("utf-8"))
+        os.replace(txt_temp, txt_path)
+        os.replace(json_temp, json_path)
+    if hashlib.sha256(txt_path.read_bytes()).hexdigest() != pending["txt_sha256"]:
+        return False
+    if hashlib.sha256(json_path.read_bytes()).hexdigest() != pending["json_sha256"]:
+        return False
+    if store.get(monitor_id, event_type) is None:
+        store.update(monitor_id, pending["repo"], event_type)
+    store.finalize_pending(monitor_id, event_type,
+                           datetime.now(timezone.utc).isoformat())
+    return True
+
+
 def run_once(client: GitHubClient, store: MonitorStore,
              monitor, event_type: str) -> dict:
+    if not reconcile_pending(store, monitor.id, event_type):
+        return {"monitor": monitor.id, "event": event_type,
+                "status": "error", "error": "pending digest mismatch"}
     state = store.get(monitor.id, event_type)
     etag = state.get("last_etag") if state else None
     modified = state.get("last_modified") if state else None
@@ -145,17 +203,22 @@ def run_once(client: GitHubClient, store: MonitorStore,
             last_status="unchanged",
         )
         return {"monitor": monitor.id, "event": event_type, "status": "unchanged"}
-    base = write_digest(monitor.id, monitor.repo, event_type, new_items, utc_stamp())
     max_id = max(item["id"] for item in new_items)
-    store.update(
-        monitor.id, monitor.repo, event_type,
-        last_seen_id=max_id,
-        last_etag=response.headers.get("etag"),
-        last_modified=response.headers.get("last-modified"),
-        last_run_at=now,
-        last_status="digest",
-        last_digest_path=str(base),
+    stamp = utc_stamp()
+    base = get_app_data_dir() / "monitors" / monitor.id / stamp
+    text, js = digest_content(monitor.id, monitor.repo, event_type, new_items, stamp)
+    store.create_pending(
+        monitor.id, monitor.repo, event_type, stamp, max_id,
+        json.dumps(new_items, sort_keys=True),
+        hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        hashlib.sha256(js.encode("utf-8")).hexdigest(),
+        str(base),
+        response.headers.get("etag"),
+        response.headers.get("last-modified"),
     )
+    if not reconcile_pending(store, monitor.id, event_type):
+        return {"monitor": monitor.id, "event": event_type,
+                "status": "error", "error": "digest verification failed"}
     return {"monitor": monitor.id, "event": event_type, "status": "digest",
             "count": len(new_items)}
 
