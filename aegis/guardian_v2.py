@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import os
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from pathlib import Path
 from typing import Callable
 
 from .guardian import PermissionDenied, Policy
+from .tasks.models import Proposal, StepIntent
 from .tasks.store import TaskStore
 from .tool_specs import (
     AuthorizationToken,
@@ -21,6 +23,13 @@ class Decision(str, Enum):
     ALLOW = "ALLOW"
     REQUIRE_PROPOSAL = "REQUIRE_PROPOSAL"
     DENY = "DENY"
+
+
+@dataclass(frozen=True)
+class ExecutionContext:
+    proposal: Proposal
+    intent: StepIntent
+    token: AuthorizationToken
 
 
 class GuardianV2:
@@ -179,3 +188,57 @@ class GuardianV2:
             )
         except Exception as exc:
             raise PermissionDenied(str(exc)) from exc
+
+    def begin_execution(
+        self,
+        proposal_id: str,
+        presented_args: dict,
+        workspace_id: str,
+        spec: ToolSpec,
+    ) -> ExecutionContext:
+        """Validate typed arguments then atomically begin one side effect.
+
+        The store transaction performs proposal validation, task/step running
+        transitions, intent creation, audit events, and single-use consumption.
+        No handler may be invoked until this method returns.
+        """
+        validated = validate_args(spec, presented_args)
+        normalized = validated.model_dump()
+        action_hash = calculate_action_hash(
+            spec.name,
+            spec.version,
+            normalized,
+            workspace_id,
+            spec.data_class,
+            spec.risk,
+        )
+        idempotency_key = (
+            proposal_id if spec.idempotency == "supported" else None
+        )
+        try:
+            proposal, intent = self.store.begin_authorized_execution(
+                proposal_id,
+                action_hash,
+                spec.name,
+                spec.version,
+                workspace_id,
+                retry_safe=spec.retry_safe,
+                idempotency=spec.idempotency,
+                idempotency_key=idempotency_key,
+                risk=spec.risk,
+                data_class=spec.data_class,
+            )
+        except Exception as exc:
+            raise PermissionDenied(str(exc)) from exc
+        token = AuthorizationToken(
+            proposal_id=proposal.id,
+            tool_name=proposal.tool_name,
+            tool_version=proposal.tool_version,
+            action_hash=proposal.action_hash,
+            risk=proposal.risk,
+            data_class=proposal.data_class,
+            workspace_id=workspace_id,
+            issued_at=proposal.approved_at or proposal.created_at,
+            expires_at=proposal.expires_at,
+        )
+        return ExecutionContext(proposal=proposal, intent=intent, token=token)

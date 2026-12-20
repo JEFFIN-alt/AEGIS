@@ -8,6 +8,7 @@ Do not expose this development API beyond localhost.
 from __future__ import annotations
 
 import json
+from uuid import uuid4
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -135,13 +136,14 @@ def research_once(
     task = guardian.store.create_task(
         "agent_research", workspace_id, {"url": canonical_url}
     )
+    source_id = "src_" + uuid4().hex
     guardian.store.add_step(
         task.id,
         "fetch_user_url",
         0,
         "fetch_user_url",
         "1",
-        {"url": canonical_url},
+        {"url": canonical_url, "source_id": source_id},
         "external",
         "public",
     )
@@ -150,6 +152,7 @@ def research_once(
 
     class FetchArgs(StrictModel):
         url: str
+        source_id: str
 
     spec = ToolSpec(
         name="fetch_user_url",
@@ -159,12 +162,14 @@ def research_once(
         data_class="public",
         workspace_scope="none",
         retry_safe=False,
-        idempotency="unsupported",
+        idempotency="supported",
         summary=lambda args: f"Fetch explicitly supplied public HTTPS URL {args.url}",
     )
     proposal = guardian.propose(
-        task.id, "fetch_user_url", workspace_id, spec, {"url": canonical_url}
+        task.id, "fetch_user_url", workspace_id, spec,
+        {"url": canonical_url, "source_id": source_id},
     )
+    guardian.store.transition_task(task.id, "awaiting_approval")
     return {
         "status": "awaiting_approval",
         "action": "fetch_user_url",

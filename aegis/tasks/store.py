@@ -250,6 +250,7 @@ class TaskStore:
             created_at=row["created_at"],
             reconciled_at=row["reconciled_at"],
             reconcile_outcome=row["reconcile_outcome"],
+            proposal_id=row["proposal_id"] if "proposal_id" in row.keys() else None,
         )
 
     @staticmethod
@@ -428,6 +429,390 @@ class TaskStore:
                 {"from": task.status, "to": new_status, "error_class": error_class},
             )
         return self.get_task(task_id)  # type: ignore[return-value]
+
+    def begin_authorized_execution(
+        self,
+        proposal_id: str,
+        presented_action_hash: str,
+        tool_name: str,
+        tool_version: str,
+        workspace_id: str,
+        *,
+        retry_safe: bool,
+        idempotency: str,
+        idempotency_key: str | None,
+        risk: str | None = None,
+        data_class: str | None = None,
+    ) -> tuple[Proposal, StepIntent]:
+        """Atomically prepare one approved side effect for execution.
+
+        The transaction binds the proposal to its task and step, moves the
+        task/step into ``running``, persists the durable intent, and consumes
+        the single-use proposal before returning.  Callers must perform the
+        effect only after this method returns successfully.
+        """
+        if idempotency == "supported" and not idempotency_key:
+            raise TaskStoreError("supported idempotency requires an idempotency_key")
+        if idempotency == "unsupported" and idempotency_key is not None:
+            raise TaskStoreError("unsupported idempotency does not accept an idempotency_key")
+        if idempotency not in {"supported", "unsupported"}:
+            raise TaskStoreError("invalid idempotency mode")
+
+        with self._write_transaction() as connection:
+            proposal_row = connection.execute(
+                "SELECT * FROM proposals WHERE id=?", (proposal_id,)
+            ).fetchone()
+            if proposal_row is None:
+                raise TaskNotFoundError("Proposal not found")
+            proposal = self._row_to_proposal(proposal_row)
+            if proposal.rejected_at is not None:
+                raise TaskStoreError("Proposal is rejected")
+            if proposal.consumed_at is not None:
+                raise TaskStoreError("Proposal is already consumed")
+            if proposal.approved_at is None:
+                raise TaskStoreError("Proposal is not approved")
+            if self._is_expired(proposal.expires_at):
+                raise TaskStoreError("Proposal is expired")
+            if proposal.action_hash != presented_action_hash:
+                raise TaskStoreError("Action hash mismatch")
+            if proposal.tool_name != tool_name or proposal.tool_version != tool_version:
+                raise TaskStoreError("Tool identity mismatch")
+            if proposal.workspace_id != workspace_id:
+                raise TaskStoreError("Workspace mismatch")
+            proposal_task_arg = proposal.args.get("task_id")
+            if proposal_task_arg is not None and proposal_task_arg != proposal.task_id:
+                raise TaskStoreError("Proposal task argument binding is invalid")
+            proposal_workspace_arg = proposal.args.get("workspace_id")
+            if proposal_workspace_arg is not None and proposal_workspace_arg != workspace_id:
+                raise TaskStoreError("Proposal workspace argument binding is invalid")
+
+            task_row = connection.execute(
+                "SELECT * FROM tasks WHERE id=?", (proposal.task_id,)
+            ).fetchone()
+            step_row = connection.execute(
+                "SELECT * FROM task_steps WHERE task_id=? AND step_id=?",
+                (proposal.task_id, proposal.step_id),
+            ).fetchone()
+            if task_row is None or step_row is None:
+                raise TaskStoreError("Proposal task or step binding is invalid")
+            if task_row["status"] != "awaiting_approval":
+                raise InvalidTransitionError(
+                    f"Execution requires task status awaiting_approval, got {task_row['status']}"
+                )
+            if step_row["tool_name"] != tool_name or step_row["tool_version"] != tool_version:
+                raise TaskStoreError("Proposal step tool binding is invalid")
+            if risk is not None and step_row["risk"] != risk:
+                raise TaskStoreError("Proposal step risk binding is invalid")
+            if data_class is not None and step_row["data_class"] != data_class:
+                raise TaskStoreError("Proposal step data-class binding is invalid")
+            if step_row["status"] != "pending":
+                raise InvalidStepTransitionError(
+                    f"Execution requires step status pending, got {step_row['status']}"
+                )
+            try:
+                validate_transition(task_row["status"], "running")
+                validate_step_transition(step_row["status"], "running")
+            except ValueError as exc:
+                raise InvalidTransitionError(str(exc)) from exc
+
+            if idempotency_key is not None:
+                existing = connection.execute(
+                    "SELECT id FROM step_intents "
+                    "WHERE task_id=? AND step_id=? AND idempotency_key=?",
+                    (proposal.task_id, proposal.step_id, idempotency_key),
+                ).fetchone()
+                if existing is not None:
+                    raise TaskStoreError("idempotency key is already in use")
+            open_intent = connection.execute(
+                "SELECT id FROM step_intents "
+                "WHERE task_id=? AND step_id=? AND reconciled_at IS NULL",
+                (proposal.task_id, proposal.step_id),
+            ).fetchone()
+            if open_intent is not None:
+                raise TaskStoreError("an open intent already exists for this step")
+
+            now = utc_now_iso()
+            connection.execute(
+                "UPDATE tasks SET status='running', updated_at=? WHERE id=?",
+                (now, proposal.task_id),
+            )
+            self._append_event_in_tx(
+                connection,
+                proposal.task_id,
+                "status_changed",
+                {"from": "awaiting_approval", "to": "running"},
+            )
+
+            intent_id = uuid.uuid4().hex
+            connection.execute(
+                "INSERT INTO step_intents "
+                "(id,task_id,step_id,action_hash,idempotency_key,retry_safe,idempotency,created_at,proposal_id) "
+                "VALUES (?,?,?,?,?,?,?,?,?)",
+                (
+                    intent_id,
+                    proposal.task_id,
+                    proposal.step_id,
+                    proposal.action_hash,
+                    idempotency_key,
+                    int(retry_safe),
+                    idempotency,
+                    now,
+                    proposal.id,
+                ),
+            )
+            connection.execute(
+                "UPDATE task_steps SET status='running', started_at=?, intent_id=? "
+                "WHERE task_id=? AND step_id=?",
+                (now, intent_id, proposal.task_id, proposal.step_id),
+            )
+            self._append_event_in_tx(
+                connection,
+                proposal.task_id,
+                "intent_created",
+                {
+                    "intent_id": intent_id,
+                    "proposal_id": proposal.id,
+                    "step_id": proposal.step_id,
+                    "action_hash": proposal.action_hash,
+                    "idempotency": idempotency,
+                    "idempotency_key": idempotency_key,
+                    "retry_safe": bool(retry_safe),
+                },
+                proposal.step_id,
+            )
+            self._append_event_in_tx(
+                connection,
+                proposal.task_id,
+                "step_started",
+                {
+                    "tool_name": tool_name,
+                    "tool_version": tool_version,
+                    "args_hash": step_row["args_hash"],
+                    "risk": step_row["risk"],
+                    "data_class": step_row["data_class"],
+                    "intent_id": intent_id,
+                },
+                proposal.step_id,
+            )
+            connection.execute(
+                "UPDATE proposals SET consumed_at=? WHERE id=?",
+                (now, proposal.id),
+            )
+            self._append_event_in_tx(
+                connection,
+                proposal.task_id,
+                "proposal_consumed",
+                {"proposal_id": proposal.id, "intent_id": intent_id},
+                proposal.step_id,
+            )
+
+        stored_proposal = self.get_proposal(proposal_id)
+        stored_intent = self.get_intent(intent_id)
+        if stored_proposal is None or stored_intent is None:
+            raise TaskStoreError("Authorized execution persistence failed")
+        return stored_proposal, stored_intent
+
+    def finalize_authorized_execution(
+        self,
+        task_id: str,
+        step_id: str,
+        intent_id: str,
+        outcome: str,
+        *,
+        result_summary: dict[str, Any] | None = None,
+        verification: dict[str, Any] | None = None,
+        task_result: dict[str, Any] | None = None,
+        final_status: str = "completed",
+        error_class: str | None = None,
+        error_summary: str | None = None,
+    ) -> Task:
+        """Atomically record a side-effect outcome and advance task state."""
+        if outcome not in {"completed", "not_applied", "unknown"}:
+            raise ValueError("invalid execution outcome")
+        if final_status not in {"completed", "partial", "failed"}:
+            raise ValueError("invalid final task status")
+        if result_summary is not None and _json_bytes(result_summary) > MAX_EVENT_PAYLOAD_BYTES:
+            raise ValueError("result_summary exceeds bound")
+        if verification is not None and _json_bytes(verification) > MAX_EVENT_PAYLOAD_BYTES:
+            raise ValueError("verification exceeds bound")
+        if task_result is not None and _json_bytes(task_result) > MAX_EVENT_PAYLOAD_BYTES:
+            raise ValueError("task_result exceeds bound")
+
+        with self._write_transaction() as connection:
+            intent_row = connection.execute(
+                "SELECT * FROM step_intents WHERE id=?", (intent_id,)
+            ).fetchone()
+            if intent_row is None:
+                raise TaskNotFoundError(f"Intent not found: {intent_id}")
+            intent = self._row_to_intent(intent_row)
+            if intent.task_id != task_id or intent.step_id != step_id:
+                raise TaskStoreError("Intent task or step binding is invalid")
+            if intent.reconciled_at is not None:
+                if intent.reconcile_outcome == outcome:
+                    row = connection.execute(
+                        "SELECT * FROM tasks WHERE id=?", (task_id,)
+                    ).fetchone()
+                    if row is None:
+                        raise TaskNotFoundError(f"Task not found: {task_id}")
+                    return self._row_to_task(row)
+                raise TaskStoreError("Intent is already reconciled")
+            task_row = connection.execute(
+                "SELECT * FROM tasks WHERE id=?", (task_id,)
+            ).fetchone()
+            step_row = connection.execute(
+                "SELECT * FROM task_steps WHERE task_id=? AND step_id=?",
+                (task_id, step_id),
+            ).fetchone()
+            if task_row is None or step_row is None:
+                raise TaskNotFoundError("Task or step not found")
+            if step_row["status"] != "running":
+                raise InvalidStepTransitionError(
+                    f"Finalization requires step status running, got {step_row['status']}"
+                )
+            now = utc_now_iso()
+
+            def step_transition(current: str, new: str, payload: dict[str, Any]) -> None:
+                try:
+                    validate_step_transition(current, new)
+                except ValueError as exc:
+                    raise InvalidStepTransitionError(str(exc)) from exc
+                fields = ["status=?", "finished_at=?"] if is_terminal_step_status(new) else ["status=?"]
+                params: list[Any] = [new]
+                if is_terminal_step_status(new):
+                    params.append(now)
+                elif new == "pending":
+                    fields.extend(["started_at=?", "finished_at=?"])
+                    params.extend([None, None])
+                if result_summary is not None:
+                    fields.append("result_summary_json=?")
+                    params.append(canonical_json(result_summary))
+                if verification is not None:
+                    fields.append("verification_json=?")
+                    params.append(canonical_json(verification))
+                params.extend([task_id, step_id])
+                connection.execute(
+                    f"UPDATE task_steps SET {', '.join(fields)} WHERE task_id=? AND step_id=?",
+                    params,
+                )
+                self._append_event_in_tx(
+                    connection,
+                    task_id,
+                    "step_completed" if new == "executed" else "step_status_changed",
+                    {"from": current, "to": new, **payload},
+                    step_id,
+                )
+
+            if outcome == "completed":
+                step_transition("running", "executed", {"verification": verification})
+                step_transition("executed", "verified", {"verification": verification})
+                connection.execute(
+                    "UPDATE step_intents SET reconciled_at=?, reconcile_outcome=? WHERE id=?",
+                    (now, "completed", intent_id),
+                )
+                self._append_event_in_tx(
+                    connection,
+                    task_id,
+                    "intent_reconciled",
+                    {"intent_id": intent_id, "outcome": "completed"},
+                    step_id,
+                )
+                current_task = task_row["status"]
+                all_steps = connection.execute(
+                    "SELECT status FROM task_steps WHERE task_id=?", (task_id,)
+                ).fetchall()
+                all_terminal = bool(all_steps) and all(
+                    is_terminal_step_status(row["status"]) for row in all_steps
+                )
+                if current_task in {"running", "verifying"} and all_terminal:
+                    if current_task == "running":
+                        connection.execute(
+                            "UPDATE tasks SET status='verifying', updated_at=? WHERE id=?",
+                            (now, task_id),
+                        )
+                        self._append_event_in_tx(
+                            connection, task_id, "status_changed",
+                            {"from": "running", "to": "verifying"},
+                        )
+                    if final_status == "completed" and any(
+                        row["status"] in {"unverified", "failed"} for row in all_steps
+                    ):
+                        final_status = "partial"
+                    connection.execute(
+                        "UPDATE tasks SET status=?, updated_at=?, "
+                        "result_json=COALESCE(?, result_json), "
+                        "error_class=COALESCE(?, error_class), "
+                        "error_summary=COALESCE(?, error_summary) WHERE id=?",
+                        (
+                            final_status,
+                            now,
+                            canonical_json(task_result) if task_result is not None else None,
+                            error_class,
+                            error_summary,
+                            task_id,
+                        ),
+                    )
+                    self._append_event_in_tx(
+                        connection, task_id, "status_changed",
+                        {"from": "verifying", "to": final_status, "error_class": error_class},
+                    )
+                    if task_result is not None and "run_receipt" in task_result:
+                        self._append_event_in_tx(
+                            connection, task_id, "run_receipt",
+                            task_result["run_receipt"],
+                        )
+            else:
+                step_transition(
+                    "running",
+                    "unknown",
+                    {"reason": "reconciled_" + outcome, "verification": verification},
+                )
+                connection.execute(
+                    "UPDATE step_intents SET reconciled_at=?, reconcile_outcome=? WHERE id=?",
+                    (now, outcome, intent_id),
+                )
+                self._append_event_in_tx(
+                    connection,
+                    task_id,
+                    "intent_reconciled",
+                    {"intent_id": intent_id, "outcome": outcome},
+                    step_id,
+                )
+                if outcome == "not_applied" and intent.retry_safe:
+                    step_transition("unknown", "pending", {"reason": "retry_safe_not_applied"})
+                    target_task = "paused"
+                    self._append_event_in_tx(
+                        connection,
+                        task_id,
+                        "retry_pending",
+                        {"intent_id": intent_id, "reason": "retry_safe_not_applied"},
+                        step_id,
+                    )
+                else:
+                    target_task = "paused_unknown"
+                    if outcome == "not_applied":
+                        self._append_event_in_tx(
+                            connection,
+                            task_id,
+                            "retry_blocked",
+                            {"intent_id": intent_id, "reason": "retry_safe_false"},
+                            step_id,
+                        )
+                if task_row["status"] in {"running", "verifying"}:
+                    connection.execute(
+                        "UPDATE tasks SET status=?, updated_at=? WHERE id=?",
+                        (target_task, now, task_id),
+                    )
+                    self._append_event_in_tx(
+                        connection, task_id, "status_changed",
+                        {"from": task_row["status"], "to": target_task},
+                    )
+
+            final_row = connection.execute(
+                "SELECT * FROM tasks WHERE id=?", (task_id,)
+            ).fetchone()
+            if final_row is None:
+                raise TaskNotFoundError(f"Task not found: {task_id}")
+        return self._row_to_task(final_row)
 
     def add_step(
         self,
@@ -650,6 +1035,7 @@ class TaskStore:
         idempotency_key: str | None = None,
         retry_safe: bool = False,
         idempotency: str = "unsupported",
+        proposal_id: str | None = None,
     ) -> StepIntent:
         if idempotency == "supported":
             if not idempotency_key:
@@ -703,9 +1089,9 @@ class TaskStore:
 
             connection.execute(
                 "INSERT INTO step_intents "
-                "(id,task_id,step_id,action_hash,idempotency_key,retry_safe,idempotency,created_at) "
-                "VALUES (?,?,?,?,?,?,?,?)",
-                (intent_id, task_id, step_id, action_hash, idempotency_key, int(retry_safe), idempotency, now),
+                "(id,task_id,step_id,action_hash,idempotency_key,retry_safe,idempotency,created_at,proposal_id) "
+                "VALUES (?,?,?,?,?,?,?,?,?)",
+                (intent_id, task_id, step_id, action_hash, idempotency_key, int(retry_safe), idempotency, now, proposal_id),
             )
             connection.execute(
                 "UPDATE task_steps SET intent_id=? WHERE task_id=? AND step_id=?",

@@ -18,6 +18,9 @@ def migrate(connection: sqlite3.Connection) -> None:
         connection.execute("ALTER TABLE proposals ADD COLUMN workspace_id TEXT")
     if "args_json" not in proposal_columns:
         connection.execute("ALTER TABLE proposals ADD COLUMN args_json TEXT")
+    intent_columns = _columns(connection, "step_intents")
+    if "proposal_id" not in intent_columns:
+        connection.execute("ALTER TABLE step_intents ADD COLUMN proposal_id TEXT")
     if version < 1:
         if "cancel_requested_at" not in _columns(connection, "tasks"):
             connection.execute(
@@ -55,4 +58,4 @@ def migrate(connection: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_proposals_status "
         "ON proposals(approved_at,consumed_at,rejected_at,expires_at)"
     )
-    connection.execute("PRAGMA user_version = 2")
+    connection.execute("PRAGMA user_version = 3")

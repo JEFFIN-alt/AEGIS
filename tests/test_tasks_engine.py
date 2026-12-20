@@ -211,7 +211,7 @@ class TestTaskEngine(unittest.TestCase):
         step = self.store.get_step(task.id, "s1")
         self.assertEqual(step.status, "verified")
         t = self.store.get_task(task.id)
-        self.assertEqual(t.status, "paused")
+        self.assertEqual(t.status, "completed")
 
     def test_recovery_hook_not_applied(self):
         task = self._create_running_task()
@@ -408,7 +408,7 @@ class TestTaskEngineHardening(unittest.TestCase):
                 row[1]
                 for row in connection.execute("PRAGMA index_list(task_events)").fetchall()
             }
-        self.assertEqual(version, 2)
+        self.assertEqual(version, 3)
         self.assertIn("cancel_requested_at", columns)
         self.assertIn("idx_task_events_task_id_id", indexes)
 

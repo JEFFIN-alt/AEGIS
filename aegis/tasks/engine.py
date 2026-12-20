@@ -1,6 +1,7 @@
 """Task engine: state transitions, caps, workspace serialization, recovery."""
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Callable, Literal
 
 from .models import (
@@ -38,8 +39,13 @@ class TaskCapExceededError(TaskEngineError):
 
 
 class TaskEngine:
-    def __init__(self, store: TaskStore) -> None:
+    def __init__(
+        self,
+        store: TaskStore,
+        workspace_resolver: Callable[[str], Path] | None = None,
+    ) -> None:
         self.store = store
+        self.workspace_resolver = workspace_resolver
 
     # ---------------- task creation / steps ----------------
 
@@ -249,6 +255,7 @@ class TaskEngine:
         idempotency_key: str | None = None,
         retry_safe: bool = False,
         idempotency: str = "unsupported",
+        proposal_id: str | None = None,
     ) -> StepIntent:
         """Create or atomically reuse a step intent under idempotency rules.
 
@@ -266,11 +273,55 @@ class TaskEngine:
                 idempotency_key=idempotency_key,
                 retry_safe=retry_safe,
                 idempotency=idempotency,
+                proposal_id=proposal_id,
             )
         except TaskNotFoundError:
             raise
         except (TaskStoreError, ValueError) as exc:
             raise TaskEngineError(str(exc)) from exc
+
+    def begin_authorized_execution(
+        self,
+        guardian,
+        proposal_id: str,
+        presented_args: dict,
+        workspace_id: str,
+        spec,
+    ):
+        """Delegate the atomic proposal/intent/running transition to Guardian."""
+        try:
+            return guardian.begin_execution(
+                proposal_id, presented_args, workspace_id, spec
+            )
+        except TaskStoreError as exc:
+            raise TaskEngineError(str(exc)) from exc
+
+    def finalize_authorized_execution(
+        self,
+        task_id: str,
+        step_id: str,
+        intent_id: str,
+        outcome: str,
+        *,
+        result_summary: dict | None = None,
+        verification: dict | None = None,
+        task_result: dict | None = None,
+        final_status: str = "completed",
+        error_class: str | None = None,
+        error_summary: str | None = None,
+    ) -> Task:
+        return self.store.finalize_authorized_execution(
+            task_id,
+            step_id,
+            intent_id,
+            outcome,
+            result_summary=result_summary,
+            verification=verification,
+            task_result=task_result,
+            final_status=final_status,
+            error_class=error_class,
+            error_summary=error_summary,
+        )
 
     # ---------------- recovery / reconciliation ----------------
 
@@ -278,7 +329,12 @@ class TaskEngine:
         self,
         reconcile_hooks: dict[str, Callable[[StepIntent], str]] | None = None,
     ) -> list[Task]:
-        hooks = reconcile_hooks or {}
+        if reconcile_hooks is None:
+            from .reconcile import default_reconcile_hooks
+
+            hooks = default_reconcile_hooks(self.store, self.workspace_resolver)
+        else:
+            hooks = reconcile_hooks
         open_intents = self.store.get_open_intents()
         affected: set[str] = set()
 
@@ -296,108 +352,19 @@ class TaskEngine:
             if outcome not in {"completed", "not_applied", "unknown"}:
                 outcome = "unknown"
 
-            self.store.reconcile_intent(intent.id, outcome)
-
-            if outcome == "completed":
-                if step is not None and step.status == "running":
-                    self.store.complete_step(
-                        intent.task_id,
-                        intent.step_id,
-                        "executed",
-                        verification={"reconciled": "completed"},
-                    )
-                reconciled_step = self.store.get_step(
-                    intent.task_id, intent.step_id
+            # Recovery uses the same atomic finalization boundary as normal
+            # execution.  A process crash cannot leave a reconciled intent and
+            # an unrelated step status in two different transactions.
+            try:
+                self.store.finalize_authorized_execution(
+                    intent.task_id,
+                    intent.step_id,
+                    intent.id,
+                    outcome,
+                    verification={"reconciled": outcome},
                 )
-                if reconciled_step is not None and reconciled_step.status != "verified":
-                    try:
-                        self.store.transition_step(
-                            intent.task_id,
-                            intent.step_id,
-                            "verified",
-                            finished_at=utc_now_iso(),
-                            verification={"reconciled": "completed"},
-                            event_type="step_verified",
-                            event_payload={"reconciled": "completed"},
-                        )
-                    except InvalidStepTransitionError as exc:
-                        raise TaskEngineError(str(exc)) from exc
-            elif outcome == "not_applied":
-                if intent.retry_safe:
-                    if step is not None and step.status == "running":
-                        self.store.transition_step(
-                            intent.task_id,
-                            intent.step_id,
-                            "unknown",
-                            event_type="step_unknown",
-                            event_payload={"reason": "reconciled_not_applied"},
-                        )
-                    current = self.store.get_step(intent.task_id, intent.step_id)
-                    if current is not None and current.status == "unknown":
-                        self.store.transition_step(
-                            intent.task_id,
-                            intent.step_id,
-                            "pending",
-                            started_at=None,
-                            finished_at=None,
-                            event_type="step_reset",
-                            event_payload={"reason": "reconciled_not_applied"},
-                        )
-                    elif current is not None and current.status == "pending":
-                        self.store.update_step(
-                            intent.task_id,
-                            intent.step_id,
-                            started_at=None,
-                            finished_at=None,
-                            event_type="step_reset",
-                            event_payload={"reason": "reconciled_not_applied"},
-                        )
-                else:
-                    # Never auto-retry a non-retry-safe intent: keep step unknown
-                    # and emit retry_blocked so the task moves to paused_unknown.
-                    blocked_payload = {
-                        "reason": "retry_safe_false",
-                        "reconciled": "not_applied",
-                        "intent_id": intent.id,
-                    }
-                    if step is not None and step.status == "running":
-                        self.store.transition_step(
-                            intent.task_id,
-                            intent.step_id,
-                            "unknown",
-                            event_type="retry_blocked",
-                            event_payload=blocked_payload,
-                        )
-                    elif step is not None and step.status == "unknown":
-                        self.store.update_step(
-                            intent.task_id,
-                            intent.step_id,
-                            event_type="retry_blocked",
-                            event_payload=blocked_payload,
-                        )
-                    elif step is not None:
-                        self.store.append_event(
-                            intent.task_id,
-                            "retry_blocked",
-                            blocked_payload,
-                            intent.step_id,
-                        )
-            else:
-                if step is not None and step.status == "running":
-                    self.store.transition_step(
-                        intent.task_id,
-                        intent.step_id,
-                        "unknown",
-                        event_type="step_unknown",
-                        event_payload={"reason": "reconcile_unknown"},
-                    )
-                elif step is not None and step.status == "unknown":
-                    self.store.update_step(
-                        intent.task_id,
-                        intent.step_id,
-                        event_type="step_unknown",
-                        event_payload={"reason": "reconcile_unknown"},
-                    )
+            except (InvalidStepTransitionError, InvalidTransitionError) as exc:
+                raise TaskEngineError(str(exc)) from exc
             affected.add(intent.task_id)
 
         for tid in affected:
@@ -413,7 +380,20 @@ class TaskEngine:
                 if task.status in {"running", "verifying"}:
                     self.store.transition_task(tid, "paused_unknown")
             elif task.status in {"running", "verifying"}:
-                self.store.transition_task(tid, "paused")
+                if steps and all(
+                    step.status in {"verified", "unverified", "failed", "skipped"}
+                    for step in steps
+                ):
+                    if task.status == "running":
+                        self.store.transition_task(tid, "verifying")
+                    final_status = (
+                        "partial"
+                        if any(step.status in {"unverified", "failed"} for step in steps)
+                        else "completed"
+                    )
+                    self.store.transition_task(tid, final_status)
+                else:
+                    self.store.transition_task(tid, "paused")
 
         # Any running/verifying task without an open intent: pause for user resume
         for task in self.store.list_tasks():

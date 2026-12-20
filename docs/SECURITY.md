@@ -139,6 +139,15 @@ Approval cannot be supplied in proposal creation or model output. Proposal
 execution verifies tool identity, workspace, action hash, expiry, and token
 context before invocation.
 
+For side-effecting tools, proposal validation, task/step `running` transitions,
+proposal-linked intent creation, audit events, and single-use consumption occur
+in one SQLite `BEGIN IMMEDIATE` transaction committed before the handler runs.
+Finalization verifies the result and atomically reconciles the intent, advances
+state, and stores the run receipt. On restart, report, patch, and research
+intents use their tool-specific hashes/source records to classify the outcome;
+unknown and non-retry-safe outcomes pause conservatively and are not retried
+without a new approval.
+
 ## Model Gateway privacy
 
 Secret data is never sent to hosted providers. Project and Personal hosted

@@ -138,14 +138,20 @@ Additional rules:
   unknown}`; subsequent transitions such as `executed -> verified` go through
   `transition_step()`.
 - `unknown` is not assumed to be applied or not applied.
-- Reconciliation may move unknown to pending, verified, or failed only with
-  valid evidence.
+- Only a verified completed reconciliation may move an unknown effect to
+  `verified`; a not-applied result resets to `pending` only when the intent is
+  retry-safe, and a user resolution is required for an unknown outcome.
 - `unverified` requires subsequent workflow policy for retry, verification,
   failure, or partial completion.
 
 ## 7. Intents, idempotency, and crash recovery
 
-An execution intent must be persisted before a side effect may begin.
+Every proposal-backed side effect uses one atomic begin transaction. The
+transaction validates the approved proposal and exact action hash, moves the
+task and step to `running`, creates a proposal-linked intent, records the
+audit events, and consumes the single-use proposal. It commits before the
+handler is called. The handler therefore never runs without both a durable
+intent and a consumed approval.
 
 An intent records at minimum:
 
@@ -170,6 +176,23 @@ During crash recovery:
 5. task and step states are updated atomically or through documented
    crash-safe compensating operations.
 
+Finalization is also one SQLite transaction: the step passes through
+`executed` to `verified` (or a conservative unknown state), the intent is
+reconciled, the task is advanced through `verifying`, and the run receipt is
+recorded. A `not_applied` result resets to `pending` only for a retry-safe
+intent and requires a new proposal before another execution. Non-retry-safe
+and unknown outcomes become `paused_unknown` and are never blindly retried.
+
+The built-in reconcile contracts are:
+
+- `report.write`: both report hashes must match for `completed`; absent output
+  is `not_applied`; a partial or mismatched pair is `unknown`.
+- `workspace.apply_patch`: the new file hash is `completed`, the old hash is
+  `not_applied`, and any other state is `unknown`.
+- `fetch_user_url`: the proposal's source id must exist and pass the canonical
+  source hash check for `completed`; an absent source is `not_applied` and is
+  blocked from automatic retry because the operation is external.
+
 Reconciliation contracts are tool-specific. A generic provider hook is not
 sufficient unless it has verifiable tool-specific evidence.
 
@@ -178,7 +201,8 @@ sufficient unless it has verifiable tool-specific evidence.
 automatic retry. Instead, it leaves the step `unknown`, appends a
 `retry_blocked` event, and transitions the task to `paused_unknown`.
 
-Idempotency enforcement is atomic inside `TaskStore.create_intent()`:
+Idempotency enforcement is atomic inside `TaskStore.create_intent()` and
+`TaskStore.begin_authorized_execution()`:
 `idempotency="supported"` requires a non-empty `idempotency_key` and returns
 the existing intent if `(task_id, step_id, idempotency_key)` is open or
 reconciled `completed` (rejecting non-completed reconciled keys);

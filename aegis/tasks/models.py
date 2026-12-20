@@ -189,6 +189,7 @@ class StepIntent:
     created_at: str
     reconciled_at: str | None
     reconcile_outcome: str | None
+    proposal_id: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.id, str) or not self.id.strip():

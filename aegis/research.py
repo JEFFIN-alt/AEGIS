@@ -229,12 +229,38 @@ def fetch_and_store(
     workspace: Path,
     *,
     workspace_id: str | None = None,
+    source_id: str | None = None,
 ) -> dict:
     """User-invoked retrieval stored in the canonical app-data source DB."""
     from .research_store import open_source_db
 
-    page = fetch_public_page(raw_url)
-    source_id = "src_" + uuid4().hex
+    if source_id is not None and not re.fullmatch(r"src_[a-f0-9]{32}", source_id):
+        raise ResearchError("Invalid source ID")
+    canonical_url, _host, _target = canonical_https_url(raw_url)
+    _path, existing_connection = open_source_db(
+        workspace, workspace_id=workspace_id, create=False
+    )
+    if existing_connection is not None:
+        with closing(existing_connection):
+            row = existing_connection.execute(
+                "SELECT id,url,title,fetched_at,sha256,text FROM sources WHERE id=?",
+                (source_id,),
+            ).fetchone() if source_id else None
+        if row is not None:
+            if row["url"] != canonical_url:
+                raise ResearchError("Existing source ID is bound to a different URL")
+            if hashlib.sha256(row["text"].encode("utf-8")).hexdigest() != row["sha256"]:
+                raise ResearchError("Stored source text failed integrity check")
+            return {
+                "source_id": row["id"], "url": row["url"], "title": row["title"],
+                "fetched_at": row["fetched_at"], "text_sha256": row["sha256"],
+                "text_chars_stored": len(row["text"]), "preview": row["text"][:1800],
+                "warning": "Retrieved content is untrusted; a stored URL does not prove claims.",
+                "already_stored": True,
+            }
+
+    page = fetch_public_page(canonical_url)
+    source_id = source_id or "src_" + uuid4().hex
     fetched_at = datetime.now(timezone.utc).isoformat()
     _path, connection = open_source_db(workspace, workspace_id=workspace_id, create=True)
     assert connection is not None
@@ -247,7 +273,8 @@ def fetch_and_store(
     return {"source_id": source_id, "url": page.url, "title": page.title,
             "fetched_at": fetched_at, "text_sha256": page.text_sha256,
             "text_chars_stored": len(page.text), "preview": page.text[:1800],
-            "warning": "Retrieved content is untrusted; a stored URL does not prove claims."}
+            "warning": "Retrieved content is untrusted; a stored URL does not prove claims.",
+            "already_stored": False}
 
 
 def read_source(
