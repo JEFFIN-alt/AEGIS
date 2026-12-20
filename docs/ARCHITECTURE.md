@@ -369,12 +369,15 @@ safe and idempotent.
 Phase 9 adds bounded PDF, DOCX, TXT, and Markdown readers and a workspace
 document index stored in application data. Workspace scans are read-only,
 deny-list and symlink-safe, and bounded by file count, depth, and text totals.
-Search and evidence lookup are deterministic. Evidence excerpts are verified
-against stored text hashes; model summaries, if introduced, are separate and
-unverified. Multi-source research remains explicit-URL only and reuses bounded
-SSRF-safe fetching/provenance checks. Phase 9B adds a documents_report task
-flow and bounded deterministic document evidence reports; app-data report
-writes remain approval-gated and restart-safe.
+Search and evidence lookup are deterministic. Evidence verification re-reads
+the current source file, compares its bounded text SHA-256 with the indexed
+digest, and checks the excerpt against current text; missing, changed, or
+tampered records are unverified. Model summaries, if introduced, are separate
+and unverified. Multi-source research remains explicit-URL only and reuses
+bounded SSRF-safe fetching/provenance checks; zero successful URLs produce no
+report or approval proposal. Phase 9B adds a documents_report task flow and
+bounded deterministic document evidence reports; app-data report writes remain
+approval-gated and restart-safe.
 
 Project Health reports may optionally request an assisted summary. Findings
 remain deterministic and authoritative; model text is bounded, labeled
@@ -393,9 +396,22 @@ model assistance. It never executes project code or test runners. Patch writes
 require separate proposals/approval and atomic verified application. Git
 checkpoints record read-only metadata only; they do not auto-commit or push.
 
+Coding analysis path filters are workspace-relative, deny-list and symlink
+safe, and restrict findings to the selected file or directory. Until a
+router-backed coding summary is enabled, `use_model=true` returns an explicit
+deterministic-only fallback with `model_used=false`. Patch proposals bind the
+caller-provided `expected_old_sha256`; a mismatch rejects before proposal or
+write, and atomic replacement fsyncs the file plus its parent directory when
+the platform supports directory fsync.
+
 ## 19.1 Coding patch core
 
 `coding_patch` tasks validate a workspace-relative target, read and hash the
 current file, and create a `workspace.apply_patch` proposal. Approval and
 execution are separate. Execution atomically replaces the file only after
 hash/action/workspace verification, and stages args for restart-safe replay.
+
+Run receipts are derived from persisted task events. They report successful
+model providers/calls, fallback outcomes, and approval counts from the audit
+stream; deterministic tasks report no model/provider rather than fabricated
+metadata.

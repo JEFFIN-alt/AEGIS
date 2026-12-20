@@ -539,6 +539,8 @@ def start_project_health(
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     model_note = "Model summary: not requested (deterministic report only)"
     model_summary_text = None
+    model_provider_id = None
+    model_provider_model = None
     if model_summary:
         model_note = "Model summary unavailable: no model gateway provider configured"
         try:
@@ -589,6 +591,8 @@ def start_project_health(
                     and len(summary) <= 1500
                 ):
                     model_summary_text = summary
+                    model_provider_id = provider.id
+                    model_provider_model = provider.model
                     model_note = (
                         "MODEL-GENERATED SUMMARY (UNVERIFIED; deterministic findings above remain authoritative)\n"
                         + summary
@@ -608,6 +612,7 @@ def start_project_health(
                         "model_id": "none",
                         "data_class": "project",
                         "request_hash": request_hash,
+                        "reason": "invalid_model_response",
                         "outcome": "invalid_response",
                     })
             else:
@@ -621,6 +626,7 @@ def start_project_health(
                 "provider_id": "none",
                 "model_id": "none",
                 "data_class": "project",
+                "reason": reason,
                 "outcome": "failed",
             })
     txt = build_report_text(workspace_id, task.id, findings)
@@ -633,6 +639,11 @@ def start_project_health(
     manifest = json.loads(js)
     manifest["model_summary"] = model_note
     manifest["model_used"] = model_summary_text is not None
+    manifest["providers"] = [model_provider_id] if model_provider_id else []
+    manifest["model_calls"] = (
+        [{"provider_id": model_provider_id, "model_id": model_provider_model}]
+        if model_provider_id else []
+    )
     js = json.dumps(manifest, sort_keys=True, indent=2, ensure_ascii=False)[:MAX_REPORT_BYTES]
     args = {
         "workspace_id": workspace_id,

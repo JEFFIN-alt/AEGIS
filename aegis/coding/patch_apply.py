@@ -5,6 +5,8 @@ import os
 import uuid
 from pathlib import Path
 
+from .workspace_patch import _fsync_parent
+
 
 def apply_patch_atomic(root: Path, relative: str, new_content: str,
                        expected_old_sha256: str) -> dict:
@@ -22,6 +24,7 @@ def apply_patch_atomic(root: Path, relative: str, new_content: str,
         with temp.open("r+b", buffering=0) as file:
             os.fsync(file.fileno())
         os.replace(temp, path)
+        _fsync_parent(path.parent)
     finally:
         if temp.exists():
             temp.unlink()

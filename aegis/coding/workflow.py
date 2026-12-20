@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from datetime import datetime, timezone
 
 from aegis.appdata import get_app_data_dir
@@ -40,7 +41,8 @@ WORKSPACE_APPLY_PATCH_SPEC = ToolSpec(
 def start_coding_patch(engine: TaskEngine, store, guardian,
                        workspace_id: str, workspace_path,
                        relative: str, new_content: str,
-                       reason: str = "") -> dict:
+                       reason: str = "",
+                       expected_old_sha256: str | None = None) -> dict:
     from aegis.coding.patches import validate_relative_path
 
     if relative.endswith(".py"):
@@ -51,6 +53,15 @@ def start_coding_patch(engine: TaskEngine, store, guardian,
             raise ValueError(f"Invalid Python syntax: {exc.msg}") from exc
     path = validate_relative_path(workspace_path, relative)
     patch = build_patch(workspace_path, relative, new_content)
+    if expected_old_sha256 is not None:
+        if (
+            not isinstance(expected_old_sha256, str)
+            or not re.fullmatch(r"[0-9a-fA-F]{64}", expected_old_sha256)
+        ):
+            raise ValueError("expected_old_sha256 must be a SHA-256 hex digest")
+        if expected_old_sha256.lower() != patch["old_sha256"].lower():
+            raise ValueError("expected_old_sha256 does not match current file")
+    expected_old_sha256 = (expected_old_sha256 or patch["old_sha256"]).lower()
     task = engine.create_task(
         "coding_patch", workspace_id,
         {"path": relative, "reason": reason[:500]},
@@ -70,7 +81,7 @@ def start_coding_patch(engine: TaskEngine, store, guardian,
         "workspace_id": workspace_id,
         "task_id": task.id,
         "path": relative,
-        "expected_old_sha256": patch["old_sha256"],
+        "expected_old_sha256": expected_old_sha256,
         "new_content": new_content,
         "new_sha256": patch["new_sha256"],
         "old_bytes": path.stat().st_size,

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 from pathlib import Path
 
 from aegis.gateway.config import GatewayConfig, load_config
@@ -29,7 +30,7 @@ def get_default_router(store: TaskStore | None = None) -> ModelRouter:
         else:
             try:
                 store = TaskStore(get_app_data_dir() / "tasks.sqlite3")
-            except OSError:
+            except (OSError, sqlite3.Error):
                 store = TaskStore(":memory:")
     router = ModelRouter(_load_config_safely(), store)
     if owns_store:
@@ -52,7 +53,7 @@ def get_local_router(
         else:
             try:
                 store = TaskStore(get_app_data_dir() / "tasks.sqlite3")
-            except OSError:
+            except (OSError, sqlite3.Error):
                 store = TaskStore(":memory:")
     config = _load_config_safely()
     local_specs = [spec for spec in config.providers if spec.kind == "llama_cpp"]

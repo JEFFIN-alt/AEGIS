@@ -184,7 +184,8 @@ class TestPhase9CMulti(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             os.environ["AEGIS_DATA_DIR"] = str(Path(tmp) / "app")
             result = multi_report("test", ["http://example.org"])
-        self.assertEqual(result["status"], "partial")
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("No supplied URLs", result["error"])
         self.assertTrue(result["failures"])
 
 

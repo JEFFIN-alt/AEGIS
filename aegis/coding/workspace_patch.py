@@ -9,6 +9,20 @@ from aegis.coding.patches import MAX_NEW_BYTES, validate_relative_path
 from aegis.verify import verify_file_exists, verify_file_sha256
 
 
+def _fsync_parent(path: Path) -> None:
+    """Best-effort directory durability, which is unsupported on some platforms."""
+    try:
+        descriptor = os.open(str(path), os.O_RDONLY)
+    except (OSError, ValueError):
+        return
+    try:
+        os.fsync(descriptor)
+    except OSError:
+        pass
+    finally:
+        os.close(descriptor)
+
+
 def apply_workspace_patch(root: Path, relative: str, expected_old_sha256: str,
                           new_content: str, new_sha256: str) -> dict:
     if len(new_content.encode("utf-8")) > MAX_NEW_BYTES:
@@ -38,6 +52,7 @@ def apply_workspace_patch(root: Path, relative: str, expected_old_sha256: str,
         with temp.open("r+b", buffering=0) as file:
             os.fsync(file.fileno())
         os.replace(temp, path)
+        _fsync_parent(path.parent)
     finally:
         if temp.exists():
             temp.unlink()

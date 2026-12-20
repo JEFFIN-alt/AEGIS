@@ -621,10 +621,10 @@ def _execute_research_with_store(proposal_id: str, store: TaskStore):
         verification={"source_id": source["source_id"], "stored": True},
         task_result={
             "run_receipt": {
+                **store.build_run_receipt(context.proposal.task_id),
                 "workflow": "agent_research",
                 "tool": "fetch_user_url",
                 "source_id": source["source_id"],
-                "approvals": 1,
             }
         },
     )
@@ -837,11 +837,15 @@ def create_task(request: TaskCreateRequest):
             required = {"path", "new_content", "expected_old_sha256"}
             if not required.issubset(request.inputs):
                 raise HTTPException(422, "coding_patch requires path/new_content/expected_old_sha256")
-            result = start_coding_patch(
-                TaskEngine(store), store, guardian, request.workspace_id, root,
-                request.inputs["path"], request.inputs["new_content"],
-                request.inputs.get("reason", ""),
-            )
+            try:
+                result = start_coding_patch(
+                    TaskEngine(store), store, guardian, request.workspace_id, root,
+                    request.inputs["path"], request.inputs["new_content"],
+                    request.inputs.get("reason", ""),
+                    request.inputs["expected_old_sha256"],
+                )
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
             task = result["task"]
             proposal = result["proposal"]
             return {
@@ -856,15 +860,22 @@ def create_task(request: TaskCreateRequest):
             if "use_model" in request.inputs and type(request.inputs["use_model"]) is not bool:
                 raise HTTPException(422, "use_model must be boolean")
             from aegis.coding.analysis import analyze_workspace
-            findings = analyze_workspace(
-                root,
-                request.inputs.get("prompt") or request.inputs.get("query") or "",
-                request.inputs.get("path"),
-                request.inputs.get("stacktrace"),
-            )
+            try:
+                findings = analyze_workspace(
+                    root,
+                    request.inputs.get("prompt") or request.inputs.get("query") or "",
+                    request.inputs.get("path"),
+                    request.inputs.get("stacktrace"),
+                )
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
             model_note = "Model summary: not requested"
+            model_used = False
             if request.inputs.get("use_model", False):
-                model_note = "Model summary unavailable: model integration pending"
+                model_note = (
+                    "Model-assisted coding summary unavailable; deterministic static "
+                    "analysis only"
+                )
             task = store.create_task("coding_analysis", request.workspace_id,
                                      {"prompt": request.inputs.get("prompt") or request.inputs.get("query") or "",
                                       "use_model": request.inputs.get("use_model", False)})
@@ -878,10 +889,22 @@ def create_task(request: TaskCreateRequest):
             engine.transition_step(task.id, "static_analysis", "verified",
                                    verification={"request_hash": findings["request_hash"]})
             engine.store.transition_task(task.id, "verifying")
-            engine.store.transition_task(task.id, "completed",
-                                         result={"findings": findings, "model_summary": model_note})
+            result = {
+                "findings": findings,
+                "model_summary": model_note,
+                "model_used": model_used,
+            }
+            engine.store.transition_task(task.id, "completed", result=result)
+            store.append_event(task.id, "run_receipt", {
+                "workflow": "coding_analysis",
+                "model_used": False,
+                "providers": [],
+                "model_calls": [],
+                "approvals": 0,
+            })
             return {"task_id": task.id, "status": "completed",
-                    "findings": findings, "model_summary": model_note}
+                    "findings": findings, "model_summary": model_note,
+                    "model_used": model_used}
         if request.kind == "project_health":
             result = start_project_health(
                 TaskEngine(store), store, guardian, request.workspace_id, root,
@@ -963,7 +986,12 @@ def task_details(task_id: str):
             }
             for p in store.list_proposals(task_id)
         ]
-        return {"task": task, "steps": steps, "proposals": proposals}
+        return {
+            "task": task,
+            "steps": steps,
+            "proposals": proposals,
+            "run_receipt": store.build_run_receipt(task_id),
+        }
     finally:
         store.close()
 
@@ -1006,8 +1034,8 @@ def _execute_patch_with_store(proposal_id: str, store: TaskStore):
         "path": result["path"],
         "sha256": result["new_sha256"],
         "git_checkpoint": {"before": before, "after": after},
-        "approvals": 1,
     }
+    receipt.update(store.build_run_receipt(context.proposal.task_id))
     TaskEngine(store).finalize_authorized_execution(
         context.proposal.task_id,
         context.proposal.step_id,
@@ -1081,10 +1109,10 @@ def _execute_report_with_store(proposal_id: str, store: TaskStore):
         verification=verification,
         task_result={
             "run_receipt": {
+                **store.build_run_receipt(context.proposal.task_id),
                 "workflow": workflow,
                 "files": [written["txt_path"], written["json_path"]],
                 "sha256": [written["txt_sha256"], written["json_sha256"]],
-                "approvals": 1,
             }
         },
     )

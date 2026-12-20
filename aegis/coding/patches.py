@@ -16,7 +16,9 @@ def validate_relative_path(root: Path, relative: str) -> Path:
         raise ValueError("Invalid relative path")
     if Path(relative).is_absolute() or ".." in Path(relative).parts:
         raise ValueError("Path traversal prohibited")
-    if DENY_NAMES.search(Path(relative).name):
+    if DENY_NAMES.search(Path(relative).name) or any(
+        part.lower() == "secrets" for part in Path(relative).parts
+    ):
         raise ValueError("Deny-listed path")
     root = root.resolve(strict=True)
     candidate = (root / relative).resolve(strict=False)

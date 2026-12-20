@@ -1254,6 +1254,50 @@ class TaskStore:
                 ).fetchall()
         return [self._row_to_event(row) for row in rows]
 
+    def build_run_receipt(self, task_id: str) -> dict[str, Any]:
+        """Derive execution/model facts from the persisted event stream."""
+        events = self.get_events(task_id)
+        metadata: dict[str, Any] = {}
+        providers: list[str] = []
+        model_calls: list[dict[str, Any]] = []
+        fallbacks: list[dict[str, Any]] = []
+        approvals = 0
+        for event in events:
+            payload = event.payload if isinstance(event.payload, dict) else {}
+            if event.event_type == "run_receipt":
+                metadata.update(payload)
+            elif event.event_type == "proposal_approved":
+                approvals += 1
+            elif event.event_type == "model_call":
+                provider_id = payload.get("provider_id")
+                model_id = payload.get("model_id")
+                outcome = payload.get("outcome", "unknown")
+                call = {
+                    "provider_id": provider_id,
+                    "model_id": model_id,
+                    "outcome": outcome,
+                }
+                if payload.get("request_hash") is not None:
+                    call["request_hash"] = payload["request_hash"]
+                model_calls.append(call)
+                if outcome == "succeeded" and isinstance(provider_id, str):
+                    if provider_id not in providers:
+                        providers.append(provider_id)
+                elif outcome != "succeeded":
+                    fallbacks.append({
+                        "outcome": outcome,
+                        "reason": payload.get("reason") or payload.get("error_class"),
+                    })
+        metadata.update({
+            "model_used": bool(providers),
+            "providers": providers,
+            "model_calls": model_calls,
+            "approvals": approvals,
+        })
+        if fallbacks:
+            metadata["model_fallbacks"] = fallbacks
+        return metadata
+
     def verify_chain(self, task_id: str) -> bool:
         with self._lock:
             rows = self._conn.execute(

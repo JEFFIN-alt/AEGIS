@@ -40,6 +40,7 @@ class DocumentIndex:
     def __init__(self, workspace_id: str, *, read_only: bool = False) -> None:
         self.workspace_id = workspace_id
         self.read_only = read_only
+        self._workspace_root: Path | None = None
         if read_only:
             self.path = index_db_path(workspace_id, create_dir=False)
             if not self.path.is_file():
@@ -98,6 +99,7 @@ class DocumentIndex:
 
     def index_workspace(self, workspace: Path) -> dict:
         root = workspace.resolve(strict=True)
+        self._workspace_root = root
         files = []
         for current, dirs, names in os.walk(root, followlinks=False):
             current_path = Path(current)
@@ -211,19 +213,43 @@ class DocumentIndex:
             if stale else None,
         }
 
-    def get_document_evidence(self, document_id: int, excerpt: str) -> dict:
+    def get_document_evidence(
+        self,
+        document_id: int,
+        excerpt: str,
+        workspace: Path | None = None,
+    ) -> dict:
         row = self.connection.execute(
             "SELECT * FROM documents WHERE id=?", (document_id,)
         ).fetchone()
         if not row:
             raise ValueError("Unknown document")
-        chunks = self.connection.execute(
-            "SELECT text FROM chunks WHERE document_id=? ORDER BY chunk_no",
-            (document_id,),
-        ).fetchall()
-        text = "\n".join(r["text"] for r in chunks)
+        root = workspace.resolve(strict=True) if workspace is not None else self._workspace_root
         normalized = " ".join(excerpt.split())
-        found = normalized in " ".join(text.split())
-        return {"document_id": document_id, "path": row["path"], "sha256": row["sha256"],
-                "excerpt": excerpt[:1500], "quote_found": found,
-                "verification": "Exact normalized excerpt match only"}
+        result = {
+            "document_id": document_id,
+            "path": row["path"],
+            "sha256": row["sha256"],
+            "excerpt": excerpt[:1500],
+            "quote_found": False,
+            "verified": False,
+            "verification": "Current source hash and normalized excerpt required",
+        }
+        if root is None:
+            result["error"] = "Workspace root is required for evidence verification"
+            return result
+        try:
+            current = read_document(root, root / row["path"])
+        except (OSError, PermissionError, ValueError) as exc:
+            result["error"] = type(exc).__name__
+            return result
+        result["current_sha256"] = current.text_sha256
+        if current.text_sha256.lower() != str(row["sha256"]).lower():
+            result["error"] = "Indexed document hash is stale"
+            return result
+        found = normalized in " ".join(current.text.split())
+        result["quote_found"] = found
+        result["verified"] = found
+        if not found:
+            result["error"] = "Excerpt does not match current document text"
+        return result

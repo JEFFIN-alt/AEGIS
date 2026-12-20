@@ -28,6 +28,7 @@ def start_documents_report(engine: TaskEngine, store: TaskStore, guardian,
     index.index_workspace(workspace_path)
     query_terms = set(re.findall(r"[^\W_]+", question.lower()))
     excerpts = []
+    evidence_errors = []
     for row in index.connection.execute("SELECT id,path,sha256 FROM documents"):
         if document_filter and row["path"] not in document_filter:
             continue
@@ -39,6 +40,15 @@ def start_documents_report(engine: TaskEngine, store: TaskStore, guardian,
             continue
         text = chunk["text"][:1500]
         if re.search(r"(?i)(ghp_|sk-|AIza|-----BEGIN.*PRIVATE KEY-----|password\s*=|token\s*=)", text):
+            continue
+        evidence = index.get_document_evidence(
+            row["id"], text[:500], workspace=workspace_path
+        )
+        if not evidence["verified"]:
+            evidence_errors.append({
+                "path": row["path"],
+                "error": evidence.get("error", "evidence_not_verified"),
+            })
             continue
         score = len(query_terms & set(re.findall(r"[^\W_]+", text.lower())))
         if score:
@@ -64,7 +74,12 @@ def start_documents_report(engine: TaskEngine, store: TaskStore, guardian,
             lines.append(item["excerpt"])
     else:
         lines.append("Insufficient evidence: no verified excerpts found.")
+    if evidence_errors:
+        lines.extend(["", "Evidence not verified:"])
+        lines.extend(f"- {item['path']}: {item['error']}" for item in evidence_errors[:20])
     model_note = "Model summary: not requested (deterministic verified excerpts only)"
+    model_provider_id = None
+    model_provider_model = None
     if model_summary:
         model_note = "Model summary unavailable: no model gateway provider configured"
         try:
@@ -87,6 +102,8 @@ def start_documents_report(engine: TaskEngine, store: TaskStore, guardian,
             summary = decision.get("summary")
             if set(decision) == {"summary"} and isinstance(summary, str) and summary and summary.isprintable() and len(summary) <= 1500:
                 model_note = "MODEL-GENERATED SUMMARY (UNVERIFIED; deterministic verified excerpts above remain authoritative)\n" + summary
+                model_provider_id = provider.id
+                model_provider_model = provider.model
                 store.append_event(task.id, "model_call", {
                     "provider_id": provider.id, "model_id": provider.model,
                     "data_class": "project", "request_hash": request_hash,
@@ -97,6 +114,7 @@ def start_documents_report(engine: TaskEngine, store: TaskStore, guardian,
                 store.append_event(task.id, "model_call", {
                     "provider_id": "none", "model_id": "none",
                     "data_class": "project", "request_hash": request_hash,
+                    "reason": "invalid_model_response",
                     "outcome": "invalid_response",
                 })
         except Exception as exc:
@@ -104,13 +122,19 @@ def start_documents_report(engine: TaskEngine, store: TaskStore, guardian,
             model_note = f"Model summary unavailable: {reason}"
             store.append_event(task.id, "model_call", {
                 "provider_id": "none", "model_id": "none",
-                "data_class": "project", "outcome": "failed",
+                "data_class": "project", "reason": reason, "outcome": "failed",
             })
     lines.extend(["", "MODEL SUMMARY", model_note])
     txt = "\n".join(lines)
     manifest = {
         "question": question, "workspace_id": workspace_id, "generated_at": now,
-        "excerpts": excerpts, "model_summary": model_note,
+        "excerpts": excerpts, "evidence_errors": evidence_errors,
+        "model_summary": model_note,
+        "model_used": model_provider_id is not None,
+        "providers": [model_provider_id] if model_provider_id else [],
+        "model_calls": ([{"provider_id": model_provider_id,
+                          "model_id": model_provider_model}]
+                        if model_provider_id else []),
     }
     js = json.dumps(manifest, sort_keys=True, indent=2, ensure_ascii=False)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -131,4 +155,4 @@ def start_documents_report(engine: TaskEngine, store: TaskStore, guardian,
     (staging / args["filename_json"]).write_bytes(js.encode())
     engine.store.transition_task(task.id, "awaiting_approval")
     return {"task": engine.store.get_task(task.id), "proposal": proposal,
-            "excerpts": excerpts}
+            "excerpts": excerpts, "evidence_errors": evidence_errors}

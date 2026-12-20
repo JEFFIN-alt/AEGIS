@@ -12,7 +12,7 @@ from aegis.coding.stacktrace import parse_stacktrace
 def analyze_workspace(root: Path, prompt: str = "", path_filter: str | None = None,
                       stacktrace: str | None = None) -> dict:
     root = root.resolve(strict=True)
-    scan = scan_repo(root)
+    scan = scan_repo(root, path_filter)
     parsed_trace = parse_stacktrace(stacktrace) if stacktrace else None
     findings = {
         "syntax_errors": scan["syntax_errors"],

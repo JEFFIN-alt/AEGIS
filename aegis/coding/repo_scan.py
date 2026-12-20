@@ -6,6 +6,8 @@ import os
 import re
 from pathlib import Path
 
+from .patches import validate_relative_path
+
 
 SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "dist", "build", "__pycache__", ".pytest_cache", ".mypy_cache"}
 DENY_NAMES = (".env", ".pem", ".key", "id_rsa", "credentials", "secrets")
@@ -23,14 +25,23 @@ def _deny(relative: Path) -> bool:
     return False
 
 
-def scan_repo(root: Path) -> dict:
+def scan_repo(root: Path, path_filter: str | None = None) -> dict:
     root = root.resolve(strict=True)
+    target = root
+    if path_filter is not None:
+        target = validate_relative_path(root, path_filter)
+        if not target.exists() or not (target.is_file() or target.is_dir()):
+            raise ValueError("Analysis path does not exist")
     files = []
     syntax_errors = []
     todo_count = 0
     suspicious = []
-    for current, dirs, names in os.walk(root, followlinks=False):
+    for current, dirs, names in os.walk(target if target.is_dir() else target.parent,
+                                       followlinks=False):
         current_path = Path(current)
+        if target.is_file():
+            names = [target.name] if current_path == target.parent else []
+            dirs[:] = []
         try:
             depth = len(current_path.relative_to(root).parts)
         except ValueError:

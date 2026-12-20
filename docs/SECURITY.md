@@ -222,8 +222,13 @@ environment-only and are never written to state, digests, or error output.
 
 Document inventory rejects linked/escaping paths, deny-listed secrets and
 sensitive files, and applies file/depth/text caps. Indexes and reports remain
-in application data. Multi-source research accepts explicit HTTPS URLs only;
-crawling and model-selected URLs are prohibited.
+in application data. Evidence is verified against a fresh bounded read and
+current SHA-256, so stale/deleted indexes and tampered excerpts are never
+labelled verified. Multi-source research accepts explicit HTTPS URLs only;
+crawling and model-selected URLs are prohibited; when every supplied URL
+fails, no report or approval proposal is created. Successful multi-source
+model summaries use the public Model Gateway path and otherwise return an
+explicit unavailable fallback.
 Report writes are proposal/approval gated and staged in app data; deterministic
 verified excerpts remain authoritative over optional model summaries.
 
@@ -235,6 +240,17 @@ Git commits/pushes, and model-selected paths are prohibited. Patch arguments
 must be typed, confined, hash-bound, and atomically verified.
 Coding patch approval and execution are separate. Replay, expiry, wrong hash,
 wrong workspace/task, and old/new file mismatch are rejected.
+
+Coding analysis path filters are relative to the configured workspace and reject
+traversal, deny-listed names, links, and missing targets. Coding model assistance
+is either a validated gateway summary or an explicit `model_used=false`
+deterministic fallback. `expected_old_sha256` is carried into the proposal and
+checked immediately before replacement; atomic patch writes fsync the temporary
+file and best-effort fsync the parent directory.
+
+Run receipts are reconstructed from persisted task events, including model
+providers, successful/failed model calls, fallback reasons, and approvals.
+They do not claim model use for deterministic or blocked workflows.
 
 ## 10. Audit integrity and privacy
 
