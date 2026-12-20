@@ -3,85 +3,199 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>AEGIS · Local workspace</title>
+<title>AEGIS · Control centre</title>
 <style>
-*{box-sizing:border-box}
-:root{font:16px/1.55 "Segoe UI",system-ui,sans-serif;color:#192f34;background:#f4f6f5;--teal:#09685f;--line:#d7e2df}
-body{margin:0}
-header,nav,.row,.brand{display:flex;gap:12px;align-items:center}
-header{padding:16px 5%;background:white;border-bottom:1px solid var(--line);justify-content:space-between}
-.brand{letter-spacing:2px;font-size:18px}
-svg{width:32px;height:34px}
-small,.muted{color:#53696c;font-size:14px}
-button,input,textarea,select{font:inherit;color:inherit;border:1px solid var(--line);border-radius:9px;padding:10px 14px;background:white}
-button,select{cursor:pointer}
-button{font-weight:600;font-size:14px}
-button:hover{background:#edf6f3}
-button.active,button[type=submit]{background:var(--teal);color:white;border-color:var(--teal)}
-button:disabled{opacity:.55;cursor:wait}
-:focus-visible{outline:3px solid #60b9ac;outline-offset:2px}
-main{width:min(880px,94%);margin:30px auto}
-.row{justify-content:space-between;flex-wrap:wrap}
-h1,h2,p{margin:0}
-h1{font-size:26px;letter-spacing:-.6px}
-h2{font-size:19px;margin-bottom:10px}
-.panel{background:white;border:1px solid var(--line);border-radius:16px;margin-top:16px;padding:22px;box-shadow:0 4px 12px #153b3205}
-#log{height:clamp(235px,calc(100dvh - 465px),600px);overflow:auto;padding:4px}
-.entry{margin:0 0 18px;white-space:pre-wrap;overflow-wrap:anywhere;max-width:85%}
-.entry b{display:block;font-size:13px;color:var(--teal);margin-bottom:4px}
-.mine{background:#eef4f3;border-radius:14px;padding:10px 16px;margin-left:auto;width:fit-content}
-#compose{border-top:1px solid var(--line);padding-top:14px}
-textarea,input{width:100%;resize:vertical;display:block;margin:6px 0 12px}
-label,summary{font-weight:600;font-size:14px}
-summary{cursor:pointer;margin:10px 0}
-.output{white-space:pre-wrap;overflow-wrap:anywhere;max-height:38vh;overflow:auto;color:var(--teal)}
-.output:not(:empty){padding:14px;background:#eef6f4;border-radius:8px;margin-top:14px}
-footer{font-size:13px;color:#53696c;text-align:center;margin-top:16px}
-@media(max-width:550px){header{padding:12px}header small{display:none}main{margin:16px auto}.panel{padding:14px}nav{gap:4px}h1{font-size:22px}.entry{max-width:96%}}
+:root {
+  color-scheme: dark;
+  --bg: #0b1118;
+  --panel: #111b25;
+  --panel-2: #162432;
+  --line: #263746;
+  --text: #e7eef4;
+  --muted: #91a5b6;
+  --teal: #48d2bd;
+  --teal-dark: #123c3b;
+  --amber: #f1bd69;
+  --red: #f08383;
+  font: 15px/1.5 "Segoe UI", system-ui, sans-serif;
+}
+* { box-sizing: border-box; }
+body { margin: 0; min-height: 100dvh; background: var(--bg); color: var(--text); }
+button, input, textarea, select { font: inherit; color: inherit; }
+button, select, input, textarea { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+button, select { cursor: pointer; }
+button { padding: 9px 13px; font-weight: 650; }
+button:hover:not(:disabled), button.active { border-color: var(--teal); background: var(--teal-dark); }
+button:disabled, select:disabled { opacity: .55; cursor: not-allowed; }
+button.primary { color: #071410; border-color: var(--teal); background: var(--teal); }
+button.danger { color: #ffdede; border-color: #703d47; background: #3c2029; }
+button.ghost { background: transparent; }
+:focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
+h1, h2, h3, p { margin: 0; }
+h1 { font-size: clamp(24px, 3vw, 34px); letter-spacing: -.7px; }
+h2 { font-size: 20px; }
+h3 { font-size: 15px; }
+a { color: var(--teal); }
+.app { display: grid; grid-template-columns: 245px minmax(0, 1fr); min-height: 100dvh; }
+.sidebar { display: flex; flex-direction: column; gap: 22px; padding: 24px 15px; border-right: 1px solid var(--line); background: #0d161f; }
+.brand { display: flex; align-items: center; gap: 10px; padding: 0 11px; font-size: 19px; letter-spacing: 2px; }
+.brand svg { width: 30px; height: 32px; }
+.nav { display: grid; gap: 5px; }
+.nav button { display: flex; align-items: center; gap: 10px; width: 100%; border-color: transparent; color: var(--muted); text-align: left; background: transparent; }
+.nav button.active { color: var(--text); }
+.nav button .nav-mark { width: 22px; color: var(--teal); text-align: center; }
+.nav button .soon { margin-left: auto; font-size: 10px; letter-spacing: .4px; text-transform: uppercase; }
+.sidebar-note { margin-top: auto; padding: 12px; border: 1px solid var(--line); border-radius: 10px; color: var(--muted); font-size: 12px; }
+.workspace-card { padding: 12px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+.workspace-card select { width: 100%; margin-top: 6px; padding: 8px; }
+.content { min-width: 0; }
+.topbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 18px 30px; border-bottom: 1px solid var(--line); background: #0d161f; }
+.topbar small, .muted { color: var(--muted); }
+.status-chip { display: inline-flex; align-items: center; gap: 7px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: 12px; }
+.status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.status-dot.ok { background: var(--teal); box-shadow: 0 0 8px #48d2bd66; }
+.status-dot.warn { background: var(--amber); }
+.status-dot.bad { background: var(--red); }
+main { width: min(1320px, 100%); margin: 0 auto; padding: 30px; }
+.view { display: grid; gap: 20px; }
+.view[hidden] { display: none; }
+.view-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; }
+.view-head p { margin-top: 5px; color: var(--muted); }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.grid { display: grid; gap: 14px; }
+.grid.cards { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.grid.two { grid-template-columns: minmax(0, 1.25fr) minmax(300px, .75fr); }
+.card, .panel { border: 1px solid var(--line); border-radius: 13px; background: var(--panel); box-shadow: 0 12px 30px #0000001c; }
+.card { min-height: 116px; padding: 17px; }
+.card h3 { color: var(--muted); font-weight: 600; }
+.metric { margin-top: 8px; font-size: 22px; font-weight: 700; }
+.panel { padding: 20px; }
+.panel-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 14px; }
+.list { display: grid; gap: 8px; }
+.list:empty::after { content: "Nothing to show yet."; color: var(--muted); font-size: 13px; }
+.list-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 11px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel-2); }
+.list-row button { min-width: 0; overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+.meta { color: var(--muted); font-size: 12px; }
+.pill { display: inline-flex; padding: 3px 8px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: 11px; white-space: nowrap; }
+.pill.ok { border-color: #287d70; color: var(--teal); }
+.pill.warn { border-color: #765b30; color: var(--amber); }
+.pill.bad { border-color: #783f4b; color: var(--red); }
+.notice { padding: 12px; border: 1px solid #765b30; border-radius: 9px; color: var(--amber); background: #2b2113; }
+.error { padding: 10px 12px; border: 1px solid #783f4b; border-radius: 9px; color: var(--red); background: #2b171e; }
+.task-layout { display: grid; grid-template-columns: minmax(230px, .35fr) minmax(0, 1fr); gap: 14px; }
+.task-list { align-content: start; }
+.task-list .list-row { display: grid; justify-content: stretch; }
+.detail-grid { display: grid; gap: 14px; }
+.detail-line { display: flex; flex-wrap: wrap; gap: 6px 16px; color: var(--muted); font-size: 13px; }
+.detail-line strong { color: var(--text); font-weight: 600; }
+.step-row, .proposal-row { display: grid; grid-template-columns: minmax(120px, 1fr) minmax(110px, .8fr) auto; align-items: center; gap: 10px; padding: 11px 0; border-bottom: 1px solid var(--line); }
+.step-row:last-child, .proposal-row:last-child { border-bottom: 0; }
+.proposal-row { grid-template-columns: minmax(0, 1fr) auto; }
+.proposal-actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+.proposal-summary { min-width: 0; overflow-wrap: anywhere; }
+textarea, input { width: 100%; padding: 11px 12px; }
+textarea { resize: vertical; }
+label { display: block; margin-bottom: 6px; color: var(--muted); font-size: 13px; font-weight: 600; }
+.form-row { display: grid; gap: 12px; }
+.chat-log { display: grid; gap: 14px; min-height: 310px; max-height: 58dvh; overflow: auto; padding: 4px; }
+.chat-entry { max-width: 82%; white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat-entry.mine { justify-self: end; padding: 10px 13px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel-2); }
+.chat-label { display: block; margin-bottom: 3px; color: var(--teal); font-size: 12px; font-weight: 700; }
+.output { max-height: 48dvh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.output:not(:empty) { margin-top: 12px; padding: 12px; border-radius: 8px; background: var(--panel-2); }
+.placeholder { min-height: 280px; place-content: center; text-align: center; }
+.placeholder h2 { margin-bottom: 7px; }
+footer { padding: 18px 30px 30px; color: var(--muted); font-size: 12px; }
+@media (max-width: 980px) { .grid.cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } .task-layout, .grid.two { grid-template-columns: 1fr; } }
+@media (max-width: 700px) { .app { display: block; } .sidebar { position: sticky; top: 0; z-index: 2; display: block; padding: 12px; border-right: 0; border-bottom: 1px solid var(--line); } .brand { margin-bottom: 10px; } .nav { display: flex; overflow-x: auto; } .nav button { min-width: max-content; } .sidebar-note { display: none; } .workspace-card { display: none; } .topbar, main, footer { padding: 16px; } .grid.cards { grid-template-columns: 1fr 1fr; } .chat-entry { max-width: 96%; } }
+@media (max-width: 460px) { .grid.cards { grid-template-columns: 1fr; } .view-head { display: block; } .view-head .actions { margin-top: 12px; } .step-row { grid-template-columns: 1fr; } }
 </style>
 <script src="/ui.js" defer></script>
 </head>
 <body>
-<header>
-<b class="brand"><svg viewBox="0 0 32 34" aria-hidden="true"><path fill="#09685f" d="M16 0 31 6v9q0 11-15 19Q1 26 1 15V6z"/><path stroke="white" stroke-width="2.5" fill="none" d="m9 22 7-15 7 15m-11-5h8"/></svg>AEGIS</b>
-<nav aria-label="Workspace"><button id="showChat" class="active" aria-pressed="true">Chat</button><button id="showStudio" aria-pressed="false">Studio</button></nav>
-<small>Local workspace</small>
-</header>
-<main>
-<section id="chat">
-<div class="row"><h1>Conversation</h1><button id="clear">Clear chat</button></div>
-<div class="panel">
-<div id="log" role="log" aria-label="Conversation"></div>
-<form id="compose">
-<textarea id="prompt" required maxlength="2000" rows="3" aria-label="Message" placeholder="Ask a question or type /help"></textarea>
-<div class="row"><small>Enter to send · Shift + Enter for a new line</small><button type="submit">Send message</button></div>
-</form>
+<div class="app">
+  <aside class="sidebar" aria-label="AEGIS navigation">
+    <div class="brand">
+      <svg viewBox="0 0 32 34" aria-hidden="true"><path fill="#48d2bd" d="M16 0 31 6v9q0 11-15 19Q1 26 1 15V6z"/><path stroke="#071410" stroke-width="2.5" fill="none" d="m9 22 7-15 7 15m-11-5h8"/></svg>
+      <b>AEGIS</b>
+    </div>
+    <nav class="nav" id="navigation">
+      <button class="active" data-view="dashboard" aria-pressed="true"><span class="nav-mark">⌂</span>Dashboard</button>
+      <button data-view="chat" aria-pressed="false"><span class="nav-mark">✦</span>Chat</button>
+      <button data-view="tasks" aria-pressed="false"><span class="nav-mark">✓</span>Tasks &amp; Approvals</button>
+      <button data-view="projects" aria-pressed="false"><span class="nav-mark">▦</span>Projects <span class="soon">Soon</span></button>
+      <button data-view="coding" aria-pressed="false"><span class="nav-mark">&lt;/&gt;</span>Coding <span class="soon">Soon</span></button>
+      <button data-view="research" aria-pressed="false"><span class="nav-mark">⌕</span>Research <span class="soon">Soon</span></button>
+      <button data-view="documents" aria-pressed="false"><span class="nav-mark">▤</span>Documents <span class="soon">Soon</span></button>
+      <button data-view="settings" aria-pressed="false"><span class="nav-mark">⚙</span>Settings <span class="soon">Soon</span></button>
+      <button data-view="github" aria-pressed="false"><span class="nav-mark">◌</span>GitHub <span class="soon">Soon</span></button>
+      <button data-view="studio" aria-pressed="false"><span class="nav-mark">▧</span>Legacy Studio</button>
+    </nav>
+    <div class="workspace-card">
+      <label for="workspaceSelect">Workspace</label>
+      <select id="workspaceSelect" disabled aria-label="Selected workspace"><option>Loading workspaces…</option></select>
+    </div>
+    <div class="sidebar-note">Local-first controls. Approvals and execution are always separate.</div>
+  </aside>
+  <div class="content">
+    <header class="topbar">
+      <div><small id="topbarContext">Local control centre</small></div>
+      <div id="modelChip" class="status-chip"><span class="status-dot"></span>Checking model status…</div>
+    </header>
+    <main>
+      <section id="view-dashboard" class="view" aria-labelledby="dashboardTitle">
+        <div class="view-head"><div><h1 id="dashboardTitle">Dashboard</h1><p>Operational overview for your local AEGIS workspace.</p></div><div class="actions"><button id="refreshDashboard" class="ghost">Refresh</button></div></div>
+        <div class="grid cards">
+          <article class="card"><h3>System status</h3><div id="systemMetric" class="metric">Checking…</div><div id="systemMeta" class="meta">/health</div></article>
+          <article class="card"><h3>Local model</h3><div id="modelMetric" class="metric">Checking…</div><div id="modelMeta" class="meta">/agent/status</div></article>
+          <article class="card"><h3>Providers</h3><div id="providerMetric" class="metric">Checking…</div><div id="providerMeta" class="meta">Safe metadata only</div></article>
+          <article class="card"><h3>Pending approvals</h3><div id="approvalMetric" class="metric">0</div><div class="meta">Requires your action</div></article>
+        </div>
+        <div class="grid two">
+          <section class="panel"><div class="panel-head"><h2>Recent tasks</h2><button data-view-link="tasks" class="ghost">Open all</button></div><div id="recentTasks" class="list"></div></section>
+          <section class="panel"><div class="panel-head"><h2>Pending approvals</h2><button data-view-link="tasks" class="ghost">Review</button></div><div id="pendingApprovals" class="list"></div></section>
+        </div>
+        <div id="dashboardError" role="status"></div>
+      </section>
+
+      <section id="view-chat" class="view" aria-labelledby="chatTitle" hidden>
+        <div class="view-head"><div><h1 id="chatTitle">AI Chat</h1><p>Text-only conversation through the configured local model path.</p></div><div id="chatModelStatus" class="status-chip"><span class="status-dot"></span>Model status loading…</div></div>
+        <section class="panel">
+          <div id="chatLog" class="chat-log" role="log" aria-label="Conversation"></div>
+          <form id="chatCompose" class="form-row">
+            <label for="chatPrompt">Message</label>
+            <textarea id="chatPrompt" required maxlength="2000" rows="3" placeholder="Ask a question or type /help"></textarea>
+            <div class="view-head"><small class="muted">Enter to send · Shift + Enter for a new line</small><button class="primary" type="submit">Send message</button></div>
+          </form>
+        </section>
+        <footer>Chat cannot run tools, open files, browse, send messages, or approve actions.</footer>
+      </section>
+
+      <section id="view-tasks" class="view" aria-labelledby="tasksTitle" hidden>
+        <div class="view-head"><div><h1 id="tasksTitle">Tasks &amp; Approvals</h1><p>Inspect execution state and approve actions deliberately.</p></div><div class="actions"><button id="refreshTasks" class="ghost">Refresh</button></div></div>
+        <div class="task-layout">
+          <section class="panel"><div class="panel-head"><h2>Tasks</h2></div><div id="taskList" class="list task-list"></div></section>
+          <section id="taskDetail" class="panel"><div class="muted">Select a task to inspect its steps and proposals.</div></section>
+        </div>
+        <div id="tasksError" role="status"></div>
+      </section>
+
+      <section id="view-studio" class="view" aria-labelledby="studioTitle" hidden>
+        <div class="view-head"><div><h1 id="studioTitle">Legacy Studio</h1><p>Read-only PDF extraction remains available for existing workspace files.</p></div></div>
+        <div class="notice">Document creation is intentionally disabled. Use the proposal-gated task workflow for supported write operations.</div>
+        <form id="reader" class="panel form-row">
+          <h2>Read a PDF</h2>
+          <label for="filename">Workspace filename</label>
+          <input id="filename" required maxlength="120" placeholder="notes.pdf" autocomplete="off">
+          <div class="view-head"><small class="muted">Text layer only · 5 MiB · 40 pages · No OCR</small><button class="primary" type="submit">Read PDF</button></div>
+          <div id="extracted" class="output" role="status"></div>
+        </form>
+      </section>
+
+      <section id="view-placeholder" class="view placeholder panel" hidden aria-live="polite"><div><h2 id="placeholderTitle">Coming soon</h2><p id="placeholderText" class="muted">This Phase 11 capability is planned for a later batch.</p></div></section>
+    </main>
+    <footer>AEGIS local control centre · Same-origin API only · No automatic execution</footer>
+  </div>
 </div>
-<footer>Text only · No actions or approvals · Up to two recent exchanges used for context · Reload to forget</footer>
-</section>
-<section id="studio" hidden>
-<h1>Document studio</h1>
-<p class="muted">Only files in your configured workspace. Documents stay out of chat.</p>
-<form id="reader" class="panel">
-<h2>Read a PDF</h2>
-<label for="filename">Workspace filename</label>
-<input id="filename" required maxlength="120" placeholder="notes.pdf" autocomplete="off">
-<div class="row"><small>Text layer only · 5 MiB · 40 pages · No OCR</small><button type="submit">Read PDF</button></div>
-<div id="extracted" class="output" role="status"></div>
-</form>
-<form id="writer" class="panel">
-<h2>Create a document</h2>
-<label for="title">Title</label><input id="title" required maxlength="120">
-<label for="body">Your text</label><textarea id="body" required maxlength="12000" rows="5"></textarea>
-<details><summary>Attach a saved research excerpt</summary>
-<label for="source">Source ID</label><input id="source" placeholder="src_…" maxlength="36">
-<label for="quote">Exact excerpt from the research report</label><textarea id="quote" maxlength="1500" rows="2"></textarea>
-</details>
-<div class="row"><select id="format" aria-label="Output format"><option value="pdf">PDF</option><option value="docx">DOCX</option></select>
-<button type="submit">Save new document</button></div>
-<div id="saved" class="output" role="status"></div>
-</form>
-<footer>Exports use your text as supplied. Excerpt matches establish provenance only.</footer>
-</section>
-</main>
-</body></html>
+</body>
+</html>

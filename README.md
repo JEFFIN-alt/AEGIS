@@ -66,7 +66,9 @@ The current API is proposal/approval/execute driven for external fetches and
 all writes. Task and step state, durable intents, recovery, audit events and
 run receipts are persisted in the canonical application-data task store. The
 Swagger/OpenAPI surface is the supported integration surface; the bundled web
-UI is intentionally limited to Chat and Studio/read-only capabilities.
+UI now includes the Phase 11A unified shell with working Dashboard, Chat, and
+Tasks & Approvals screens. Projects, Coding, Research, Documents, Settings,
+and GitHub are visible as clearly labelled later Phase 11 placeholders.
 
 ### Phase 10D hardening status
 
