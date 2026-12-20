@@ -40,9 +40,9 @@ repositories.
 
 Document inventory and search support bounded PDF, DOCX, TXT, and Markdown
 workspaces. Indexes and search results stay in application data. Use
-`POST /documents/index`, `GET /documents/search`, and `GET /documents`;
-multi-source explicit-URL reports are available via
-`POST /research/multi_report`.
+`GET /documents/search` and `GET /documents` for read-only access. Legacy inline
+write/fetch routes (`POST /documents/index` and `POST /research/multi_report`)
+return HTTP 410 and require the proposal/approval workflow instead.
 Document and multi-source report files are proposal/approval-gated and stored
 under application data. Optional model summaries are bounded and unverified;
 deterministic evidence remains authoritative.
@@ -112,9 +112,8 @@ Select Studio at the same address. No model is required.
   Use only trusted files. The parser runs in-process. Limits are 5 MiB,
   40 pages and 60,000 extracted characters. Empty pages are flagged.
   Scanned images need OCR, which is unavailable. Encrypted PDFs are unsupported.
-* Supply a title and plain text (up to 12,000 characters and 200 lines),
-  choose PDF or DOCX and save. Each save creates a new workspace file.
-  PDF uses Western European fonts. Choose DOCX for other scripts.
+* `POST /studio/create` is disabled (HTTP 410 Gone) because inline workspace
+  writes bypass proposal/approval. Use the proposal-gated task workflow instead.
 * To include saved research evidence, enter the source ID and one exact
   excerpt from the report below. Studio checks the stored text hash and
   matches the excerpt with whitespace normalized. It includes the URL,
@@ -123,18 +122,16 @@ Select Studio at the same address. No model is required.
 
 ## V0.6 | Research a page
 
-Start the local API as described below. In another PowerShell window, supply a
-public URL and a question. This request authorizes one HTTPS retrieval, local
-source storage and a new text report. Keep the server on trusted localhost.
+> **Legacy route notice (Phase 10D.1):** `POST /research/report` and
+> `POST /research/fetch` are disabled (HTTP 410 Gone) because they executed
+> external fetches and workspace writes inline without separate approval. Use
+> `POST /agent/research` to create a proposal, then approve via
+> `POST /proposals/{id}/approve` and execute via
+> `POST /proposals/{id}/execute_research` (or `/execute`).
 
 ```powershell
-$request = @{
-    url = Read-Host "Public HTTPS URL"
-    question = Read-Host "Research question"
-    use_model = $false
-}
-$report = Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/research/report -ContentType 'application/json' -Body ($request | ConvertTo-Json)
-Get-Content -LiteralPath $report.report_file -Encoding utf8
+# Legacy inline route (now returns HTTP 410 Gone):
+# POST http://127.0.0.1:8000/research/report
 ```
 
 The report contains up to three extracts, a source URL, timestamp, record ID
@@ -183,16 +180,10 @@ decline without calling a model.
   `suggest_focus_window` must match an observed window title (case-insensitive).
   The model cannot supply coordinates, code, URLs, or approvals. Always returns
   `dry_run: true` and `executed: false`.
-* `POST /agent/gui/act` — bounded GUI action execution. Accepts `focus_window`,
-  `type_text` (≤200 printable characters), `press_key` (allowlist: enter, tab,
-  escape, backspace, delete, arrow keys, home, end, pageup, pagedown), or
-  `decline`. `dry_run` defaults to `true`; side effects occur only with both
-  `dry_run: false` and `approved: true` in the request.
+* `POST /agent/gui/act` — bounded GUI planning. `dry_run` defaults to `true`.
+  `dry_run: false` returns HTTP 410 Gone until a proposal-backed GUI execution
+  integration is implemented. Inline `approved` fields are rejected (HTTP 422).
 
-**Known limitation (to be addressed in a later milestone):** `/agent/gui/act`
-currently accepts `approved` inline in the request body. This is a transitional
-design; a separate proposal/approval flow will replace it. Do not treat the
-inline `approved` field as durable authorization.
 These GUI endpoints are experimental and Windows-only.
 
 ## Developer: run without an AI model or GPU
@@ -207,7 +198,7 @@ development uses 3.12. After installing requirements as above:
 
 The offline demo creates `workspace/funders_demo.csv` using **fictional source URLs and fictional organizations**, and prints **draft-only** emails. There is no internet access, Gmail token, model download, or sending capability. Never use its fictional funder list for real outreach.
 
-Open `http://127.0.0.1:8000/docs` for the API explorer. `/health` and `/tools` are read-only. `POST /demo/funding` runs the synthetic demonstration, saving its CSV inside `workspace/`. **Do not expose this development server publicly.**
+Open `http://127.0.0.1:8000/docs` for the API explorer. `/health` and `/tools` are read-only. `POST /demo/funding` is disabled (HTTP 410 Gone) because inline workspace writes require the proposal/approval workflow. **Do not expose this development server publicly.**
 
 ## Reproduce the hardware and inference benchmark
 
@@ -244,7 +235,8 @@ If the repository is private, GitHub access must be granted before cloning.
 - The synthetic CSV demo does not verify URLs or research claims. The research endpoint checks excerpt provenance separately.
 - There is no autonomous planning loop, memory DB, Gmail OAuth or browser automation.
 - There is no persistent task state or audit log yet; each API call is one-shot. Task persistence, audit, and the proposal/approval lifecycle are planned for subsequent milestones.
-- GUI endpoints are Windows-only and experimental. `/agent/gui/act` currently accepts `approved` inline in the request body (transitional; see the GUI section above).
+- GUI endpoints are Windows-only and experimental. `/agent/gui/act` rejects inline `approved` (HTTP 422) and returns HTTP 410 Gone when `dry_run=false`.
+- Legacy inline side-effect routes (`POST /research/report`, `POST /research/fetch`, `POST /studio/create`, `POST /demo/funding`, `POST /agent/run`, `POST /documents/index`, `POST /research/multi_report`) return HTTP 410 Gone. Side effects require the separate proposal/approval/execute lifecycle.
 - Never commit personal data, `.env`, OAuth tokens, model weights, benchmark results or real inbox contents.
 
 ## V0.2 bounded AI controller (experimental)
@@ -279,4 +271,4 @@ real funder research, processing private email, or granting arbitrary tool acces
 ## Additional notes
 
 - `/docs` loads Swagger UI assets from CDN. Use `Invoke-RestMethod` or `curl` if you need offline access to the API.
-- `/agent/run` can trigger the synthetic `offline_demo`, which writes `workspace/funders_demo.csv`. The data is fictional and the write is confined to the workspace.
+- `/agent/run` is disabled (HTTP 410 Gone) because it allowed model-triggered inline `offline_demo` workspace writes without separate approval. Use `/chat` for read-only chat or proposal-gated `/tasks` / `/agent/research` workflows.

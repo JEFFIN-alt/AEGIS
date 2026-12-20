@@ -42,6 +42,8 @@ invalid if any bound field changes.
 
 - Inline self-approval.
 - HTTP requests that both propose and approve an action.
+- HTTP requests that execute writes, external fetches, or model-triggered side
+  effects inline without a separate proposal/approval/execute lifecycle.
 - Model-supplied approvals.
 - Model-supplied arbitrary paths or workspace roots.
 - Model-supplied URLs or coordinates for operations where caller/tool policy
@@ -52,6 +54,22 @@ invalid if any bound field changes.
 - Cloud/hosted transfer of Secret data.
 - Hosted transfer of Project or Personal data unless explicit consent and
   provider configuration permit it.
+
+### Blocked legacy API routes (Phase 10D.1)
+
+The following legacy routes executed side effects inline and now return
+HTTP 410 Gone, requiring the separate proposal/approval workflow:
+
+- `POST /research/report` (previously passed hardcoded `approved=True`)
+- `POST /research/fetch`
+- `POST /research/multi_report` (previously fetched inline before proposing)
+- `POST /studio/create`
+- `POST /demo/funding`
+- `POST /agent/run` (previously allowed model-triggered `offline_demo` writes)
+- `POST /documents/index`
+
+Request models use `extra="forbid"` so inline `approved` fields are rejected
+with HTTP 422. `POST /agent/gui/act` returns HTTP 410 Gone for `dry_run=false`.
 
 ## 4. Filesystem and workspace
 

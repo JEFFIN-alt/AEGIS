@@ -107,6 +107,16 @@ def _local_only(request: Request, response: Response):
     response.headers["Cache-Control"] = "no-store"
 
 
+def _legacy_route_blocked(route: str, replacement: str) -> None:
+    raise HTTPException(
+        410,
+        (
+            f"Legacy inline side-effect route {route} is disabled. "
+            f"Use the proposal/approval workflow instead ({replacement})."
+        ),
+    )
+
+
 LOCAL_ONLY = [Depends(_local_only)]
 
 
@@ -176,6 +186,8 @@ def gui_observe():
 # ---------------------------------------------------------
 
 class GuiAgentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     prompt: str = Field(min_length=1, max_length=2000)
 
 
@@ -232,9 +244,10 @@ def agent_gui_act(request: GuiActRequest):
 
 @app.post("/demo/funding", dependencies=LOCAL_ONLY)
 def demo_funding():
-    return run_offline_demo(
-        workspace(),
-        ROOT / "fixtures" / "synthetic_funders.json",
+    """Legacy inline funding demo write route is disabled."""
+    _legacy_route_blocked(
+        "POST /demo/funding",
+        "POST /tasks -> POST /proposals/{id}/approve -> POST /proposals/{id}/execute",
     )
 
 
@@ -243,6 +256,8 @@ def demo_funding():
 # ---------------------------------------------------------
 
 class AgentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     prompt: str = Field(min_length=1, max_length=2000)
 
 
@@ -269,21 +284,12 @@ def agent_status():
 
 @app.post("/agent/run", dependencies=LOCAL_ONLY)
 def agent_run(request: AgentRequest):
-    backend = LlamaServerBackend()
-
-    try:
-        return run_once(
-            request.prompt,
-            backend,
-            workspace(),
-            ROOT / "fixtures" / "synthetic_funders.json",
-        )
-
-    except BrainError as exc:
-        raise HTTPException(503, detail=str(exc)) from exc
-
-    except ValueError as exc:
-        raise HTTPException(422, detail=str(exc)) from exc
+    """Legacy inline model-triggered write route is disabled."""
+    _legacy_route_blocked(
+        "POST /agent/run",
+        "POST /chat for read-only chat, or POST /tasks / POST /agent/research -> "
+        "POST /proposals/{id}/approve -> POST /proposals/{id}/execute",
+    )
 
 
 # ---------------------------------------------------------
@@ -291,6 +297,8 @@ def agent_run(request: AgentRequest):
 # ---------------------------------------------------------
 
 class FetchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     url: str = Field(min_length=1, max_length=2048)
 
 
@@ -303,40 +311,27 @@ class ReportRequest(FetchRequest):
 
 @app.post("/research/report", dependencies=LOCAL_ONLY)
 def create_report(request: ReportRequest):
-    """The caller explicitly requests one URL and a new local report."""
-
-    try:
-        return research_report(
-            request.url,
-            request.question,
-            Policy(workspace()),
-            approved=True,
-            selector=(
-                QwenPassageSelector()
-                if request.use_model
-                else None
-            ),
-        )
-
-    except ResearchError as exc:
-        raise HTTPException(400, detail=str(exc)) from exc
-
-    except PermissionDenied as exc:
-        raise HTTPException(403, detail=str(exc)) from exc
+    """Legacy inline fetch/report write route with hardcoded approval is disabled."""
+    _legacy_route_blocked(
+        "POST /research/report",
+        "POST /agent/research -> POST /proposals/{id}/approve -> "
+        "POST /proposals/{id}/execute_research",
+    )
 
 
 @app.post("/research/fetch", dependencies=LOCAL_ONLY)
 def research_fetch(request: FetchRequest):
-    """Explicit developer-supplied HTTPS URL; never automatically model-selected."""
-
-    try:
-        return fetch_and_store(request.url, workspace())
-
-    except ResearchError as exc:
-        raise HTTPException(400, detail=str(exc)) from exc
+    """Legacy inline external fetch and workspace write route is disabled."""
+    _legacy_route_blocked(
+        "POST /research/fetch",
+        "POST /agent/research -> POST /proposals/{id}/approve -> "
+        "POST /proposals/{id}/execute_research",
+    )
 
 
 class QuoteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     source_id: str = Field(min_length=1, max_length=50)
     quote: str = Field(min_length=12, max_length=1500)
 
@@ -359,6 +354,8 @@ def research_verify(request: QuoteRequest):
 # ---------------------------------------------------------
 
 class AgentResearchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     prompt: str = Field(min_length=1, max_length=2000)
     url: str = Field(min_length=1, max_length=2048)
     quote: str | None = Field(
@@ -606,15 +603,12 @@ class DocumentIndexRequest(BaseModel):
 
 @app.post("/documents/index", dependencies=LOCAL_ONLY)
 def documents_index(request: DocumentIndexRequest):
-    try:
-        root = resolve_workspace(request.workspace_id)
-    except (KeyError, ValueError) as exc:
-        raise HTTPException(404, str(exc)) from exc
-    index = DocumentIndex(request.workspace_id)
-    try:
-        return index.index_workspace(root)
-    finally:
-        index.close()
+    """Legacy inline document-index write route is disabled."""
+    _legacy_route_blocked(
+        "POST /documents/index",
+        "POST /tasks with kind='documents_report' -> POST /proposals/{id}/approve -> "
+        "POST /proposals/{id}/execute",
+    )
 
 
 class MultiResearchRequest(BaseModel):
@@ -628,57 +622,12 @@ class MultiResearchRequest(BaseModel):
 
 @app.post("/research/multi_report", dependencies=LOCAL_ONLY)
 def research_multi_report(request: MultiResearchRequest):
-    try:
-        resolve_workspace(request.workspace_id)
-        manifest = multi_report(request.workspace_id, request.urls, request.quote,
-                                request.model_summary)
-        store = task_store()
-        guardian = GuardianV2(store, Policy(workspace()),
-                              workspace_resolver=lambda _id: resolve_workspace(request.workspace_id))
-        try:
-            task = store.create_task("research_multi_report", request.workspace_id,
-                                     {"urls": request.urls})
-            engine = TaskEngine(store)
-            for i, (step_id, tool) in enumerate((
-                ("fetch_sources", "research.multi"),
-                ("write_report", "report.write"),
-            ), 0):
-                engine.add_step(task.id, step_id, i, tool, "1", {},
-                                "read" if step_id == "fetch_sources" else "write", "public")
-            engine.start_task(task.id)
-            engine.mark_step_running(task.id, "fetch_sources")
-            engine.complete_step(task.id, "fetch_sources", "executed",
-                                 verification={"source_count": len(manifest["sources"])})
-            engine.complete_step(task.id, "fetch_sources", "verified")
-            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-            txt = "AEGIS Multi-Source Research Report\n"
-            txt += "\n".join(json.dumps(source, sort_keys=True) for source in manifest["sources"])
-            js = json.dumps(manifest, sort_keys=True, indent=2)
-            args = {
-                "workspace_id": request.workspace_id, "task_id": task.id,
-                "filename_txt": f"health-{stamp}.txt",
-                "filename_json": f"health-{stamp}.json",
-                "txt_sha256": __import__("hashlib").sha256(txt.encode()).hexdigest(),
-                "json_sha256": __import__("hashlib").sha256(js.encode()).hexdigest(),
-                "txt_bytes": len(txt.encode()), "json_bytes": len(js.encode()),
-            }
-            proposal = guardian.propose(task.id, "write_report", request.workspace_id,
-                                        REPORT_WRITE_SPEC, args)
-            staging = get_app_data_dir() / "staging" / request.workspace_id / task.id
-            staging.mkdir(parents=True, exist_ok=True)
-            (staging / args["filename_txt"]).write_bytes(txt.encode())
-            (staging / args["filename_json"]).write_bytes(js.encode())
-            store.transition_task(task.id, "awaiting_approval")
-            return {"status": "awaiting_approval", "task_id": task.id,
-                    "manifest": manifest,
-                    "proposal": {"proposal_id": proposal.id,
-                                 "summary": proposal.summary,
-                                 "expires_at": proposal.expires_at,
-                                 "action_hash": proposal.action_hash}}
-        finally:
-            store.close()
-    except (KeyError, ValueError) as exc:
-        raise HTTPException(400, str(exc)) from exc
+    """Legacy inline multi-source fetch/write route is disabled."""
+    _legacy_route_blocked(
+        "POST /research/multi_report",
+        "POST /agent/research -> POST /proposals/{id}/approve -> "
+        "POST /proposals/{id}/execute_research",
+    )
 
 
 @app.get("/documents", dependencies=LOCAL_ONLY)
@@ -1206,20 +1155,8 @@ def studio_read(request: studio.ReadRequest):
 
 @app.post("/studio/create", dependencies=LOCAL_ONLY)
 def studio_create(request: studio.CreateRequest):
-    try:
-        return studio.create_document(
-            Policy(workspace()),
-            request,
-        )
-
-    except PermissionDenied as exc:
-        raise HTTPException(403, str(exc)) from exc
-
-    except (studio.StudioError, ResearchError) as exc:
-        raise HTTPException(422, str(exc)) from exc
-
-    except OSError as exc:
-        raise HTTPException(
-            400,
-            "Could not create a workspace document",
-        ) from exc
+    """Legacy inline document creation write route is disabled."""
+    _legacy_route_blocked(
+        "POST /studio/create",
+        "POST /tasks -> POST /proposals/{id}/approve -> POST /proposals/{id}/execute",
+    )

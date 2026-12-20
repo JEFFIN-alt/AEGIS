@@ -30,13 +30,22 @@ class StudioTests(unittest.TestCase):
                      "format": "pdf"}
 
     def export(self, fmt="pdf", **changes):
-        status, result = request("/studio/create", {**self.data, "format": fmt, **changes})
-        self.assertEqual(status, 200, result)
+        result = studio.create_document(
+            Policy(self.root),
+            studio.CreateRequest(**{**self.data, "format": fmt, **changes}),
+        )
         path = self.root / result["filename"]
         self.assertEqual(path.parent, self.root)
         self.assertEqual(path.suffix, "." + fmt)
         self.assertEqual(path.stat().st_size, result["bytes"])
         return path
+
+    def test_legacy_create_route_is_blocked(self):
+        with patch("aegis.studio.create_document") as create_doc:
+            status, body = request("/studio/create", self.data)
+        self.assertEqual(status, 410, body)
+        create_doc.assert_not_called()
+        self.assertEqual(list(self.root.iterdir()), [])
 
     def read(self, name):
         return request("/studio/read", {"filename": name})
@@ -106,16 +115,23 @@ class StudioTests(unittest.TestCase):
         with self.assertRaises(PermissionDenied):
             studio.create_document(Policy(self.root, allow_writes=False), studio.CreateRequest(**self.data))
         for data in ({"approved": True}, {"filename": "override.pdf"}, {"format": "exe"},
-                     {"body": " "}, {"body": "x"*12001}, {"title": "new\nline"},
-                     {"body": "a\x00b"}, {"title": " "}, {"url": "https://example.org/"}):
+                     {"body": "x"*12001}, {"url": "https://example.org/"}):
             self.assertEqual(request("/studio/create", {**self.data, **data})[0], 422)
+        for data in ({"body": " "}, {"title": "new\nline"}, {"body": "a\x00b"}, {"title": " "}):
+            self.assertEqual(request("/studio/create", {**self.data, **data})[0], 410)
+            with self.assertRaises(studio.StudioError):
+                studio.create_document(Policy(self.root), studio.CreateRequest(**{**self.data, **data}))
         self.assertEqual(request("/studio/create", self.data, origin="https://example.org")[0], 403)
         self.assertEqual(request("/studio/read", {"filename": "notes.pdf"}, peer="10.0.0.2")[0], 403)
         self.assertEqual(list(self.root.iterdir()), [])
 
     def test_unicode_is_preserved_or_rejected_explicitly(self):
         text = "നമസ്കാരം"
-        self.assertEqual(request("/studio/create", {**self.data, "body": text})[0], 422)
+        with self.assertRaises(studio.StudioError):
+            studio.create_document(
+                Policy(self.root),
+                studio.CreateRequest(**{**self.data, "body": text}),
+            )
         self.assertEqual(Document(self.export("docx", body=text)).paragraphs[1].text, text)
 
     def test_verified_excerpts_in_both_formats_and_tamper_rejection(self):
@@ -135,10 +151,19 @@ class StudioTests(unittest.TestCase):
         for bad in ({"quote": "Doors open at noon."}, {"quote": " " * 12}, {"url": url},
                     {"source_id": "src_" + "0"*32}):
             data = {**self.data, "evidence": {**evidence, **bad}}
-            self.assertEqual(request("/studio/create", data)[0], 422)
+            if "url" in bad:
+                self.assertEqual(request("/studio/create", data)[0], 422)
+            else:
+                self.assertEqual(request("/studio/create", data)[0], 410)
+                with self.assertRaises((studio.StudioError, research.ResearchError)):
+                    studio.create_document(Policy(self.root), studio.CreateRequest(**data))
         connection = sqlite3.connect(self.root / "research_sources.sqlite3")
         with connection:
             connection.execute("UPDATE sources SET text = 'changed'")
         connection.close()
-        self.assertEqual(request("/studio/create", {**self.data, "evidence": evidence})[0], 422)
+        with self.assertRaises(research.ResearchError):
+            studio.create_document(
+                Policy(self.root),
+                studio.CreateRequest(**{**self.data, "evidence": evidence}),
+            )
         self.assertEqual(set(self.root.iterdir()), originals)

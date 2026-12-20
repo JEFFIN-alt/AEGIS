@@ -41,6 +41,7 @@ class ReportTests(unittest.TestCase):
         return research_report(self.url, self.question, self.policy, approved=True, selector=selector)
 
     def test_api_scans_beyond_preview_and_writes_traceable_report(self):
+        from fastapi import HTTPException
         self.assertIn("/research/report", {r.path for r in api.app.routes})
         html = ("<title>Support</title><script>Every session remains idle forever.</script>"
                 + "<p>Welcome to the guide.</p>" * 100 +
@@ -48,7 +49,15 @@ class ReportTests(unittest.TestCase):
         self.download.return_value = ("text/html", html.encode())
         with patch.object(api, "workspace", return_value=self.root), \
                 patch.object(LlamaServerBackend, "_request") as model:
-            result = api.create_report(api.ReportRequest(url=self.url, question=self.question))
+            with self.assertRaises(HTTPException) as ctx:
+                api.create_report(api.ReportRequest(url=self.url, question=self.question))
+            self.assertEqual(ctx.exception.status_code, 410)
+            model.assert_not_called()
+            self.dns.assert_not_called()
+            self.download.assert_not_called()
+            self.assertEqual(list(self.root.iterdir()), [])
+        with patch.object(LlamaServerBackend, "_request") as model:
+            result = self.report()
             model.assert_not_called()
         self.dns.assert_called_once_with("example.org")
         self.download.assert_called_once_with("example.org", "/reference", "8.8.8.8")

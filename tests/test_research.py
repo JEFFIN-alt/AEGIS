@@ -148,13 +148,20 @@ class TestResearchProvenance(unittest.TestCase):
                 verify_quote(self.workspace, source_id, quote)
 
     def test_api_routes_with_no_external_network(self):
+        from fastapi import HTTPException
         # Call actual route handlers without requiring optional httpx/TestClient.
         paths = {route.path for route in api.app.routes}
         self.assertTrue({"/research/fetch", "/research/verify"}.issubset(paths))
         with patch("aegis.api.workspace", return_value=self.workspace), \
+             patch("aegis.research.fetch_public_page", return_value=self.page) as fetch_mock:
+            with self.assertRaises(HTTPException) as ctx:
+                api.research_fetch(api.FetchRequest(url=self.page.url))
+            self.assertEqual(ctx.exception.status_code, 410)
+            fetch_mock.assert_not_called()
+            self.assertEqual(list(self.workspace.iterdir()), [])
+        with patch("aegis.api.workspace", return_value=self.workspace), \
              patch("aegis.research.fetch_public_page", return_value=self.page):
-            response = api.research_fetch(api.FetchRequest(url=self.page.url))
-            source_id = response["source_id"]
+            source_id = fetch_and_store(self.page.url, self.workspace)["source_id"]
             response2 = api.research_verify(api.QuoteRequest(
                 source_id=source_id, quote="Applications from rural schools are open"))
             self.assertTrue(response2["quote_found"])
