@@ -6,6 +6,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from aegis.gateway.base import (
+    GatewayBlocked,
     ModelProvider,
     ProviderAuthError,
     ProviderUnavailable,
@@ -55,6 +56,8 @@ class OpenAICompatProvider(ModelProvider):
         timeout_s: int | None = None,
         max_tokens: int | None = None,
     ) -> dict:
+        if data_class == "secret":
+            raise GatewayBlocked("Secret data cannot be sent to a hosted provider")
         key = os.getenv(self.api_key_env) if self.api_key_env else None
         if not key:
             raise ProviderAuthError("Hosted provider API key unavailable")

@@ -44,6 +44,7 @@ from .workflows.project_health import (
 from .appdata import get_app_data_dir
 from .verify import verify_file_exists, verify_file_sha256
 from .gateway.config import load_config
+from .gateway.default import get_local_router
 from .gateway.router import provider_from_config
 from datetime import datetime
 from .doc_index import DocumentIndex
@@ -284,23 +285,25 @@ class AgentRequest(BaseModel):
 
 @app.get("/agent/status", dependencies=LOCAL_ONLY)
 def agent_status():
-    backend = LlamaServerBackend()
-
+    router = None
     try:
-        model = backend.model_id()
-
+        router = get_local_router()
+        provider = router.select_provider("public", "local_only")
         return {
             "connected": True,
-            "model": model,
+            "model": provider.model,
             "mode": "local_llama_server",
         }
-
-    except BrainError:
+    except Exception:
         return {
             "connected": False,
             "model": None,
             "mode": "local_llama_server",
         }
+    finally:
+        owned = getattr(router, "_owned_store", None) if router is not None else None
+        if owned is not None:
+            owned.close()
 
 
 @app.post("/agent/run", dependencies=LOCAL_ONLY)

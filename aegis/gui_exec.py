@@ -11,7 +11,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
-from .brain import BrainError, LlamaServerBackend
+from .brain import BrainError
+from .gateway.default import local_gateway_decide
 from .guardian import Policy
 from .gui import (
     ALLOWED_KEYS,
@@ -78,25 +79,17 @@ class LlamaGuiExecSelector:
     timeout_s: int = 90
 
     def decide(self, request: str) -> Any:
-        server = LlamaServerBackend(port=self.port, timeout_s=self.timeout_s)
-        data = server._request("/v1/chat/completions", {
-            "model": server.model_id(),
-            "messages": [
-                {"role": "system", "content": GUI_EXEC_SYSTEM_PROMPT},
-                {"role": "user", "content": request},
-            ],
-            "temperature": 0,
-            "max_tokens": 160,
-            "stream": False,
-            "response_format": {
-                "type": "json_schema", "schema": GUI_EXEC_DECISION_SCHEMA,
-            },
-        })
         try:
-            content = data["choices"][0]["message"]["content"]
-            if not isinstance(content, str):
-                raise TypeError("Non-text response")
-            return json.loads(content)
+            return local_gateway_decide(
+                request,
+                system_prompt=GUI_EXEC_SYSTEM_PROMPT,
+                schema=GUI_EXEC_DECISION_SCHEMA,
+                max_tokens=160,
+                timeout_s=self.timeout_s,
+                port=self.port,
+            )
+        except BrainError:
+            raise
         except (KeyError, IndexError, TypeError, ValueError) as exc:
             raise BrainError("GUI exec selector did not return a JSON decision") from exc
 

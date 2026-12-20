@@ -154,8 +154,13 @@ Secret data is never sent to hosted providers. Project and Personal hosted
 requests require explicit consent; public requests are allowed according to
 provider configuration. Paid providers are disabled unless explicitly enabled.
 Default limits are 50 hosted requests/provider/day and 200 local
-requests/day. API keys are read only from environment variables and must never
-be stored in provider configuration or audit records.
+requests/day. The configured gateway `default_mode` applies when a request
+does not explicitly select `auto`, `local_only`, or `hosted_only`; all legacy
+model callers enter through this gateway path. Each attempt, including a
+retry, reserves usage atomically in the canonical task database before the
+provider is called, preventing concurrent limit bypass. API keys are read
+only from environment variables and must never be stored in provider
+configuration or audit records.
 
 Consent records are provider/data-class specific. Project and Personal hosted
 use requires a grant; revoke is immediate. Secret consent is prohibited and

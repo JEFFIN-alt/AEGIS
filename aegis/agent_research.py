@@ -7,13 +7,13 @@ Do not expose this development API beyond localhost.
 """
 from __future__ import annotations
 
-import json
 from uuid import uuid4
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
-from .brain import BrainError, LlamaServerBackend
+from .brain import BrainError
+from .gateway.default import local_gateway_decide
 from .guardian import Policy
 from .registry import Tool, ToolRegistry
 from .research import ResearchError, canonical_https_url, fetch_and_store, verify_quote
@@ -61,25 +61,17 @@ class LlamaResearchSelector:
     timeout_s: int = 90
 
     def decide(self, request: str) -> Any:
-        server = LlamaServerBackend(port=self.port, timeout_s=self.timeout_s)
-        data = server._request("/v1/chat/completions", {
-            "model": server.model_id(),
-            "messages": [
-                {"role": "system", "content": RESEARCH_SYSTEM_PROMPT},
-                {"role": "user", "content": request},
-            ],
-            "temperature": 0,
-            "max_tokens": 96,
-            "stream": False,
-            "response_format": {
-                "type": "json_schema", "schema": RESEARCH_DECISION_SCHEMA,
-            },
-        })
         try:
-            content = data["choices"][0]["message"]["content"]
-            if not isinstance(content, str):
-                raise TypeError("Non-text response")
-            return json.loads(content)
+            return local_gateway_decide(
+                request,
+                system_prompt=RESEARCH_SYSTEM_PROMPT,
+                schema=RESEARCH_DECISION_SCHEMA,
+                max_tokens=96,
+                timeout_s=self.timeout_s,
+                port=self.port,
+            )
+        except BrainError:
+            raise
         except (KeyError, IndexError, TypeError, ValueError) as exc:
             raise BrainError("Research selector did not return a JSON decision") from exc
 

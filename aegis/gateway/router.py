@@ -10,6 +10,7 @@ from aegis.gateway.base import (
     ProviderInfo,
     ProviderRateLimit,
     ProviderTimeout,
+    ProviderUnavailable,
 )
 from aegis.gateway.config import GatewayConfig, ProviderConfig
 from aegis.gateway.llama import LlamaProvider
@@ -54,20 +55,31 @@ class ModelRouter:
     ) -> None:
         self.config = config
         self.store = store
-        self.mode = mode or config.default_mode
+        self.mode = config.default_mode if mode is None else mode
+        self._validate_mode(self.mode)
         if providers is not None:
             self.providers = providers
         else:
             self.providers = [provider_from_config(p) for p in config.providers]
+
+    @staticmethod
+    def _validate_mode(mode: str) -> None:
+        if mode not in {"auto", "local_only", "hosted_only"}:
+            raise ValueError("Invalid router mode")
+
+    def _effective_mode(self, mode: str | None) -> str:
+        effective = self.mode if mode is None else mode
+        self._validate_mode(effective)
+        return effective
 
     def _eligible(self, provider: ModelProvider, data_class: str, mode: str) -> bool:
         if mode == "local_only" and provider.kind != "llama_cpp":
             return False
         if mode == "hosted_only" and provider.kind == "llama_cpp":
             return False
-        if data_class == "secret" and provider.kind == "llama_cpp":
-            pass
-        elif data_class not in provider.allowed_data_classes:
+        if data_class == "secret" and provider.kind != "llama_cpp":
+            return False
+        if data_class != "secret" and data_class not in provider.allowed_data_classes:
             return False
         if provider.paid and not self.config.allow_paid_requests:
             return False
@@ -83,8 +95,11 @@ class ModelRouter:
                 return self.store.get_consent(provider.id, data_class)
         return True
 
-    def select_provider(self, data_class: str, mode: str = "auto") -> ModelProvider:
+    def select_provider(self, data_class: str, mode: str | None = None) -> ModelProvider:
+        mode = self._effective_mode(mode)
         if data_class == "secret":
+            if mode == "hosted_only":
+                raise GatewayBlocked("Secret data is local only")
             local = [p for p in self.providers if p.kind == "llama_cpp"]
             for provider in local:
                 if self._eligible(provider, data_class, "local_only"):
@@ -109,10 +124,11 @@ class ModelRouter:
         *,
         schema: dict | None = None,
         data_class: str = "public",
-        mode: str = "auto",
+        mode: str | None = None,
         timeout_s: int | None = None,
         max_tokens: int | None = None,
     ) -> tuple[dict, ProviderInfo]:
+        mode = self._effective_mode(mode)
         if data_class == "secret":
             candidates = [self.select_provider(data_class, mode)]
         else:
@@ -125,8 +141,16 @@ class ModelRouter:
         last_error: Exception | None = None
         for provider in candidates:
             for attempt in range(3):
+                if not self.store.reserve_provider_usage(
+                    provider.id,
+                    None,
+                    provider.daily_request_limit,
+                ):
+                    last_error = GatewayUnavailable(
+                        f"Provider daily limit reached: {provider.id}"
+                    )
+                    break
                 try:
-                    self.store.increment_provider_usage(provider.id)
                     decision = provider.decide(
                         request,
                         schema=schema,
@@ -143,4 +167,7 @@ class ModelRouter:
                         time.sleep((1, 2)[attempt])
                 except (ProviderAuthError, ValueError):
                     raise
+                except ProviderUnavailable as exc:
+                    last_error = exc
+                    break
         raise GatewayUnavailable("Provider retry/fallback limit reached") from last_error

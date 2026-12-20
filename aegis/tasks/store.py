@@ -1296,6 +1296,46 @@ class TaskStore:
             )
         return self.get_provider_usage(provider_id, day)
 
+    def reserve_provider_usage(
+        self,
+        provider_id: str,
+        day: str | None,
+        limit: int,
+        cost: float = 0.0,
+    ) -> bool:
+        """Atomically reserve one provider attempt under its daily limit."""
+        if not isinstance(provider_id, str) or not provider_id.strip():
+            raise ValueError("provider_id must be non-empty")
+        if day is None:
+            day = datetime.now(timezone.utc).date().isoformat()
+        if not isinstance(day, str) or not day.strip():
+            raise ValueError("day must be non-empty")
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            raise ValueError("limit must be a positive integer")
+        if isinstance(cost, bool) or not isinstance(cost, (int, float)) or cost < 0:
+            raise ValueError("cost must be a non-negative number")
+        with self._write_transaction() as connection:
+            row = connection.execute(
+                "SELECT requests FROM provider_usage WHERE provider_id=? AND day=?",
+                (provider_id, day),
+            ).fetchone()
+            current = int(row["requests"]) if row else 0
+            if current >= limit:
+                return False
+            if row is None:
+                connection.execute(
+                    "INSERT INTO provider_usage(provider_id,day,requests,est_cost_usd) "
+                    "VALUES (?,?,1,?)",
+                    (provider_id, day, float(cost)),
+                )
+            else:
+                connection.execute(
+                    "UPDATE provider_usage SET requests=requests+1, "
+                    "est_cost_usd=est_cost_usd+? WHERE provider_id=? AND day=?",
+                    (float(cost), provider_id, day),
+                )
+            return True
+
     def get_provider_usage(
         self, provider_id: str, day: str | None = None
     ) -> tuple[int, float]:

@@ -49,7 +49,7 @@ def load_config() -> GatewayConfig:
     for item in data.get("providers", []):
         kind = item["kind"]
         hosted = kind == "openai_compat"
-        defaults = ["public"] if hosted else ["public", "project", "personal"]
+        defaults = ["public"] if hosted else ["public", "project", "personal", "secret"]
         providers.append(ProviderConfig(
             id=str(item["id"]),
             kind=kind,

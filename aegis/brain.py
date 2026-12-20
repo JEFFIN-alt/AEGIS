@@ -126,18 +126,13 @@ class LlamaServerBackend:
         return models[0]['id']
 
     def decide(self, request: str) -> Any:
-        model_id = self.model_id()
-        payload = {
-            "model": model_id,
-            "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": request},
-            ],
-            "temperature": 0,
-            "max_tokens": 256,
-            "stream": False,
-            "response_format": {"type": "json_schema", "schema": DECISION_SCHEMA},
-        }
+        from .gateway.default import local_gateway_decide
+
+        messages = [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": request},
+        ]
+        schema = DECISION_SCHEMA
         if self.chat_only:
             # chat_reply supplies bounded pairs. Assign roles here, never from client text.
             context = json.loads(request)
@@ -146,22 +141,16 @@ class LlamaServerBackend:
                 messages.append({"role": "user", "content": turn["prompt"]})
                 messages.append({"role": "assistant", "content": turn["message"]})
             messages.append({"role": "user", "content": context["prompt"]})
-            payload["messages"] = messages
-            payload["chat_template_kwargs"] = {"enable_thinking": False}
-            payload["reasoning_effort"] = "none"
-            payload["response_format"] = {"type": "json_schema", "json_schema": {
-                "name": "chat", "strict": True, "schema": _CHAT_SCHEMA}}
-        result = self._request('/v1/chat/completions', payload)
-        try:
-            message = result['choices'][0]['message']
-            if not isinstance(message, dict) or message.get("tool_calls"):
-                raise TypeError("Expected a text decision")
-            content = message['content']
-            if not isinstance(content, str):
-                raise TypeError('Model content was not text')
-            return json.loads(content)
-        except (KeyError, IndexError, TypeError, ValueError) as exc:
-            raise InvalidModelResponse("Model did not return a JSON decision") from exc
+            schema = _CHAT_SCHEMA
+        return local_gateway_decide(
+            request,
+            system_prompt=_CHAT_PROMPT if self.chat_only else SYSTEM_PROMPT,
+            schema=schema,
+            max_tokens=256,
+            messages=messages,
+            timeout_s=self.timeout_s,
+            port=self.port,
+        )
 
 
 def validate_decision(candidate: Any) -> dict[str, str]:

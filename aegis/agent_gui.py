@@ -11,7 +11,8 @@ import json
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from .brain import BrainError, LlamaServerBackend
+from .brain import BrainError
+from .gateway.default import local_gateway_decide
 from .gui import GuiObservation, observe_gui
 
 _GUI_ACTIONS = ("observe_only", "suggest_focus_window", "decline")
@@ -65,25 +66,17 @@ class LlamaGuiSelector:
     timeout_s: int = 90
 
     def decide(self, request: str) -> Any:
-        server = LlamaServerBackend(port=self.port, timeout_s=self.timeout_s)
-        data = server._request("/v1/chat/completions", {
-            "model": server.model_id(),
-            "messages": [
-                {"role": "system", "content": GUI_SYSTEM_PROMPT},
-                {"role": "user", "content": request},
-            ],
-            "temperature": 0,
-            "max_tokens": 128,
-            "stream": False,
-            "response_format": {
-                "type": "json_schema", "schema": GUI_DECISION_SCHEMA,
-            },
-        })
         try:
-            content = data["choices"][0]["message"]["content"]
-            if not isinstance(content, str):
-                raise TypeError("Non-text response")
-            return json.loads(content)
+            return local_gateway_decide(
+                request,
+                system_prompt=GUI_SYSTEM_PROMPT,
+                schema=GUI_DECISION_SCHEMA,
+                max_tokens=128,
+                timeout_s=self.timeout_s,
+                port=self.port,
+            )
+        except BrainError:
+            raise
         except (KeyError, IndexError, TypeError, ValueError) as exc:
             raise BrainError("GUI selector did not return a JSON decision") from exc
 

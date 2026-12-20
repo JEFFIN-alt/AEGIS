@@ -338,11 +338,16 @@ output is treated as an idempotent success.
 The provider-independent gateway routes model calls through deterministic
 Python policy. Providers may be local llama.cpp or OpenAI-compatible hosted
 services. `auto`, `local_only`, and `hosted_only` are policy modes, not model
-decisions. Project/Personal hosted calls require recorded consent; Secret
-calls are local-only; public hosted calls require provider configuration and
-paid opt-in is required for paid providers. Usage is limited per UTC day and
-attempts are counted atomically. Timeout/rate-limit failures have bounded
-retry; fallback is deterministic and fail-closed.
+decisions. A configured `default_mode` is used whenever a caller omits an
+explicit mode; callers can only override it with another validated mode.
+Legacy model entry points use the same local gateway adapter, so they cannot
+silently bypass routing, privacy checks, or usage accounting. Project/Personal
+hosted calls require recorded consent; Secret calls are local-only; public
+hosted calls require provider configuration and paid opt-in is required for
+paid providers. Usage is reserved atomically in the canonical task store
+before every provider attempt (including retries), so concurrent callers
+cannot exceed a provider's UTC-day limit. Timeout/rate-limit failures have
+bounded retry; fallback is deterministic and fail-closed.
 
 ## 17. GitHub Monitoring
 
