@@ -1,6 +1,7 @@
 import hashlib
 from contextlib import closing
 import ipaddress
+import os
 import sqlite3
 import tempfile
 import unittest
@@ -8,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from aegis import api
+from aegis.research_store import research_source_db
 from aegis.research import (
     FetchedPage, ResearchError, _resolve_public_ip, _download, canonical_https_url,
     fetch_and_store, fetch_public_page, verify_quote,
@@ -100,6 +102,10 @@ class TestResearchProvenance(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.workspace = Path(self.tmp.name)
+        self.appdata = Path(self.tmp.name) / "appdata"
+        env = patch.dict(os.environ, {"AEGIS_DATA_DIR": str(self.appdata)})
+        env.start()
+        self.addCleanup(env.stop)
         self.page_text = "Applications from rural schools are open through 30 December."
         self.page = FetchedPage(
             "https://example.org/funding", "Funding", self.page_text,
@@ -136,7 +142,7 @@ class TestResearchProvenance(unittest.TestCase):
     def test_source_integrity_tamper_detected(self):
         with patch("aegis.research.fetch_public_page", return_value=self.page):
             info = fetch_and_store(self.page.url, self.workspace)
-        with closing(sqlite3.connect(self.workspace / "research_sources.sqlite3")) as conn, conn:
+        with closing(sqlite3.connect(research_source_db(self.workspace))) as conn, conn:
             conn.execute("UPDATE sources SET text=? WHERE id=?",
                          ("changed source", info["source_id"]))
         with self.assertRaises(ResearchError):

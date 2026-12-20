@@ -83,6 +83,19 @@ Workspace APIs accept `workspace_id`, not raw paths. Resolved paths must:
 
 Workspace export is a separate approved action.
 
+### Canonical app-data stores (Phase 10D.2)
+
+- Tasks and proposals share one canonical store (`task_store()` —
+  `AEGIS_TASKS_DB` or `<app_data>/tasks.sqlite3`). No API route writes a
+  workspace-local `tasks.sqlite3`.
+- Retrieved research sources share one canonical per-workspace store at
+  `<app_data>/workspaces/<workspace_id>/research_sources.sqlite3` via
+  `aegis/research_store.py`. Legacy workspace-local and multi-research DBs are
+  migrated read-only with `INSERT OR IGNORE` (symlink-checked, never
+  overwriting existing canonical rows).
+- Read-only document routes (`GET /documents`, `GET /documents/search`) open
+  indexes in SQLite read-only URI mode and never create `documents.sqlite3`.
+
 ## 5. Command interface
 
 Commands are restricted to allowlisted read-only repository metadata operations.

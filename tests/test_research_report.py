@@ -15,6 +15,7 @@ from aegis.brain import BrainError, LlamaServerBackend, ScriptedBackend
 from aegis.guardian import PermissionDenied, Policy
 from aegis.research import ResearchError, read_source, verify_quote
 from aegis.research_report import research_report, _save
+from aegis.research_store import research_source_db
 from tests.trace_passages import DIGEST, QUESTIONS, TEXT
 
 
@@ -23,6 +24,11 @@ class ReportTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+        appdata_tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(appdata_tmp.cleanup)
+        env = patch.dict(os.environ, {"AEGIS_DATA_DIR": appdata_tmp.name})
+        env.start()
+        self.addCleanup(env.stop)
         self.policy = Policy(self.root)
         self.url = "https://example.org/reference"
         self.question = "How long can a session remain idle?"
@@ -146,7 +152,7 @@ class ReportTests(unittest.TestCase):
         self.assertIn(attack, [p["text"] for p in data["passages"]])
         self.assertEqual(result["excerpts"], [self.fact])
         self.download.assert_called_once()
-        self.assertEqual({p.suffix for p in self.root.iterdir()}, {".sqlite3", ".txt"})
+        self.assertEqual({p.suffix for p in self.root.iterdir()}, {".txt"})
 
     def test_malformed_and_unavailable_selectors_fall_back(self):
         for answer in ({"ids": [1], "approved": True}, {"ids": [1], "path": "other.txt"},
@@ -232,7 +238,7 @@ class ReportTests(unittest.TestCase):
         self.download.side_effect = None
 
         def tamper(request):
-            with sqlite3.connect(self.root / "research_sources.sqlite3") as conn:
+            with sqlite3.connect(research_source_db(self.root)) as conn:
                 conn.execute("UPDATE sources SET text='tampered'")
             conn.close()
             return {"ids": [1]}

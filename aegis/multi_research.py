@@ -9,15 +9,14 @@ from uuid import uuid4
 
 from aegis.appdata import get_app_data_dir
 from aegis.research import canonical_https_url, fetch_public_page
+from aegis.research_store import canonical_source_db_path, open_source_db
 
 
 MAX_URLS = 5
 
 
 def store_path(workspace_id: str) -> Path:
-    path = get_app_data_dir() / "workspaces" / workspace_id
-    path.mkdir(parents=True, exist_ok=True)
-    return path / "research.sqlite3"
+    return canonical_source_db_path(workspace_id, create_dir=True)
 
 
 def multi_report(workspace_id: str, urls: list[str], quote: str | None = None,
@@ -26,13 +25,9 @@ def multi_report(workspace_id: str, urls: list[str], quote: str | None = None,
         raise ValueError("Provide 1-5 explicit URLs")
     sources = []
     failures = []
-    db = store_path(workspace_id)
-    with closing(sqlite3.connect(db)) as connection:
-        connection.execute("""
-        CREATE TABLE IF NOT EXISTS sources (
-          id TEXT PRIMARY KEY,url TEXT,title TEXT,fetched_at TEXT,
-          sha256 TEXT,text TEXT
-        )""")
+    _db, connection = open_source_db(workspace_id=workspace_id, create=True)
+    assert connection is not None
+    with closing(connection):
         for raw_url in urls:
             try:
                 canonical, _host, _target = canonical_https_url(raw_url)

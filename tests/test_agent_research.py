@@ -1,4 +1,5 @@
 import hashlib
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -18,6 +19,12 @@ class TestModelSelectedResearch(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.workspace = Path(self.temp.name)
+        env = patch.dict(os.environ, {
+            "AEGIS_DATA_DIR": str(self.workspace / "appdata"),
+            "AEGIS_TASKS_DB": str(self.workspace / "appdata" / "tasks.sqlite3"),
+        })
+        env.start()
+        self.addCleanup(env.stop)
         self.url = 'https://example.org/funder'
         self.body = 'Applications from rural schools are open through 30 December.'
         self.page = FetchedPage(self.url, 'Funder', self.body,

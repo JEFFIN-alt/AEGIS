@@ -16,10 +16,15 @@ MAX_DEPTH = 10
 MAX_TOTAL_CHARS = 5_000_000
 
 
-def index_db(workspace_id: str) -> Path:
+def index_db_path(workspace_id: str, *, create_dir: bool = False) -> Path:
     path = get_app_data_dir() / "workspaces" / workspace_id
-    path.mkdir(parents=True, exist_ok=True)
+    if create_dir:
+        path.mkdir(parents=True, exist_ok=True)
     return path / "documents.sqlite3"
+
+
+def index_db(workspace_id: str) -> Path:
+    return index_db_path(workspace_id, create_dir=True)
 
 
 def _fts_available(connection: sqlite3.Connection) -> bool:
@@ -32,8 +37,22 @@ def _fts_available(connection: sqlite3.Connection) -> bool:
 
 
 class DocumentIndex:
-    def __init__(self, workspace_id: str) -> None:
+    def __init__(self, workspace_id: str, *, read_only: bool = False) -> None:
         self.workspace_id = workspace_id
+        self.read_only = read_only
+        if read_only:
+            self.path = index_db_path(workspace_id, create_dir=False)
+            if not self.path.is_file():
+                raise FileNotFoundError("Document index not found")
+            self.connection = sqlite3.connect(
+                self.path.resolve().as_uri() + "?mode=ro", uri=True
+            )
+            self.connection.row_factory = sqlite3.Row
+            row = self.connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='document_fts'"
+            ).fetchone()
+            self.fts = row is not None
+            return
         self.path = index_db(workspace_id)
         self.connection = sqlite3.connect(self.path)
         self.connection.row_factory = sqlite3.Row
@@ -66,6 +85,13 @@ class DocumentIndex:
                 "USING fts5(path, text, content='')"
             )
         self.connection.commit()
+
+    @classmethod
+    def open_readonly(cls, workspace_id: str) -> "DocumentIndex | None":
+        path = index_db_path(workspace_id, create_dir=False)
+        if not path.is_file():
+            return None
+        return cls(workspace_id, read_only=True)
 
     def close(self) -> None:
         self.connection.close()

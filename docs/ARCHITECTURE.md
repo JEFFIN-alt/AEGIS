@@ -65,6 +65,23 @@ keyed by `workspace_id` and `task_id`. Raw exports require a separate
 approved action and must not occur as an implicit side effect of report
 creation.
 
+Canonical persistence paths (Phase 10D.2):
+
+- **Tasks & proposals:** one canonical store via `task_store()`
+  (`AEGIS_TASKS_DB` if set, otherwise `<app_data>/tasks.sqlite3`). All API
+  routes including `POST /agent/research` use this single store.
+- **Research sources:** one canonical per-workspace store via
+  `aegis/research_store.py` at
+  `<app_data>/workspaces/<workspace_id>/research_sources.sqlite3` (shared by
+  single-source `fetch_and_store`, `multi_report`, `read_source`, and
+  `verify_quote`). Existing legacy `<workspace>/research_sources.sqlite3` and
+  `<app_data>/workspaces/<workspace_id>/research.sqlite3` rows are migrated
+  idempotently with `INSERT OR IGNORE` without overwriting newer canonical rows.
+- **Document index:** read-only routes (`GET /documents`,
+  `GET /documents/search`) open existing indexes via
+  `DocumentIndex.open_readonly()` and never create `documents.sqlite3` or its
+  parent directory if absent.
+
 Workspace/path resolution must enforce containment, symlink/junction rejection,
 and allowed root/scope checks.
 

@@ -218,40 +218,61 @@ def fetch_public_page(raw_url: str) -> FetchedPage:
                        hashlib.sha256(text.encode("utf-8")).hexdigest())
 
 
-def _database(workspace: Path) -> Path:
-    policy = Policy(workspace)
-    return policy.resolve_output("research_sources.sqlite3")
+def _database(workspace: Path, *, workspace_id: str | None = None) -> Path:
+    from .research_store import research_source_db
+
+    return research_source_db(workspace, workspace_id=workspace_id, create_dir=False)
 
 
-def fetch_and_store(raw_url: str, workspace: Path) -> dict:
-    """User-invoked retrieval. Model actions do not call this in V0.3."""
+def fetch_and_store(
+    raw_url: str,
+    workspace: Path,
+    *,
+    workspace_id: str | None = None,
+) -> dict:
+    """User-invoked retrieval stored in the canonical app-data source DB."""
+    from .research_store import open_source_db
+
     page = fetch_public_page(raw_url)
-    filename = _database(workspace)
-    filename.parent.mkdir(parents=True, exist_ok=True)
     source_id = "src_" + uuid4().hex
     fetched_at = datetime.now(timezone.utc).isoformat()
-    with closing(sqlite3.connect(filename)) as connection, connection:
-        connection.execute("""CREATE TABLE IF NOT EXISTS sources
-            (id TEXT PRIMARY KEY, url TEXT NOT NULL, title TEXT NOT NULL,
-            fetched_at TEXT NOT NULL, sha256 TEXT NOT NULL, text TEXT NOT NULL)""")
-        connection.execute("""INSERT INTO sources (id, url, title, fetched_at, sha256, text)
+    _path, connection = open_source_db(workspace, workspace_id=workspace_id, create=True)
+    assert connection is not None
+    with closing(connection), connection:
+        connection.execute(
+            """INSERT INTO sources (id, url, title, fetched_at, sha256, text)
             VALUES (?, ?, ?, ?, ?, ?)""",
-            (source_id, page.url, page.title, fetched_at, page.text_sha256, page.text))
+            (source_id, page.url, page.title, fetched_at, page.text_sha256, page.text),
+        )
     return {"source_id": source_id, "url": page.url, "title": page.title,
             "fetched_at": fetched_at, "text_sha256": page.text_sha256,
             "text_chars_stored": len(page.text), "preview": page.text[:1800],
             "warning": "Retrieved content is untrusted; a stored URL does not prove claims."}
 
 
-def read_source(workspace: Path, source_id: str) -> tuple[str, str, str]:
+def read_source(
+    workspace: Path,
+    source_id: str,
+    *,
+    workspace_id: str | None = None,
+) -> tuple[str, str, str]:
     """Return the stored URL, digest and full text after an integrity check."""
+    from .research_store import open_source_db
+
     if not isinstance(source_id, str) or not re.fullmatch(r"src_[a-f0-9]{32}", source_id):
         raise ResearchError("Invalid source ID")
-    filename = _database(workspace)
-    if not filename.exists():
+    _path, connection = open_source_db(workspace, workspace_id=workspace_id, create=False)
+    if connection is None:
         raise ResearchError("No recorded research sources")
-    with closing(sqlite3.connect(filename)) as connection:
-        row = connection.execute("SELECT url, sha256, text FROM sources WHERE id=?", (source_id,)).fetchone()
+    with closing(connection):
+        has_table = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sources'"
+        ).fetchone()
+        if has_table is None:
+            raise ResearchError("No recorded research sources")
+        row = connection.execute(
+            "SELECT url, sha256, text FROM sources WHERE id=?", (source_id,)
+        ).fetchone()
     if row is None:
         raise ResearchError("Unknown source ID")
     url, stored_hash, text = row
@@ -260,11 +281,17 @@ def read_source(workspace: Path, source_id: str) -> tuple[str, str, str]:
     return url, stored_hash, text
 
 
-def verify_quote(workspace: Path, source_id: str, quote: str) -> dict:
+def verify_quote(
+    workspace: Path,
+    source_id: str,
+    quote: str,
+    *,
+    workspace_id: str | None = None,
+) -> dict:
     """Verify an extractive quote against server-stored content, NOT claim truth."""
     if not isinstance(quote, str) or not 12 <= len(quote) <= 1500:
         raise ResearchError("Quote must be 12-1500 characters")
-    url, _, text = read_source(workspace, source_id)
+    url, _, text = read_source(workspace, source_id, workspace_id=workspace_id)
     return {"source_id": source_id, "url": url,
             "quote_found": _normalize(quote).casefold() in _normalize(text).casefold(),
             "verification": "Exact normalized excerpt match only; not semantic fact verification"}

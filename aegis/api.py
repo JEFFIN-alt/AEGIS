@@ -373,8 +373,7 @@ def agent_research(request: AgentResearchRequest):
     """
 
     try:
-        store_path = workspace() / "tasks.sqlite3"
-        store = TaskStore(store_path)
+        store = task_store()
         guardian = GuardianV2(
             store,
             Policy(workspace()),
@@ -633,10 +632,16 @@ def research_multi_report(request: MultiResearchRequest):
 @app.get("/documents", dependencies=LOCAL_ONLY)
 def documents_list(workspace_id: str):
     try:
-        root = resolve_workspace(workspace_id)
+        resolve_workspace(workspace_id)
     except (KeyError, ValueError) as exc:
         raise HTTPException(404, str(exc)) from exc
-    index = DocumentIndex(workspace_id)
+    index = DocumentIndex.open_readonly(workspace_id)
+    if index is None:
+        return {
+            "documents": [],
+            "status": "missing",
+            "warning": "Document index has not been created for this workspace",
+        }
     try:
         rows = index.connection.execute(
             "SELECT id,path,kind,size_bytes,pages,chars,sha256,indexed_at,status,warnings "
@@ -650,12 +655,20 @@ def documents_list(workspace_id: str):
 @app.get("/documents/search", dependencies=LOCAL_ONLY)
 def documents_search(workspace_id: str, q: str = "", limit: int = 20):
     try:
-        resolve_workspace(workspace_id)
+        root = resolve_workspace(workspace_id)
     except (KeyError, ValueError) as exc:
         raise HTTPException(404, str(exc)) from exc
-    index = DocumentIndex(workspace_id)
+    index = DocumentIndex.open_readonly(workspace_id)
+    if index is None:
+        return {
+            "status": {
+                "status": "missing",
+                "stale_paths": [],
+                "warning": "Document index has not been created for this workspace",
+            },
+            "results": [],
+        }
     try:
-        root = resolve_workspace(workspace_id)
         return {"status": index.status(root), "results": index.search(q, limit)}
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
