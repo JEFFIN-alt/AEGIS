@@ -15,6 +15,16 @@ Threat sources include:
 AEGIS is not protected solely by a model prompt. Security decisions are made
 by deterministic Python policy and enforcement.
 
+### API trust boundary
+
+The loopback-only API dependency checks the peer address and Host/Origin/fetch
+metadata, but it does not authenticate the caller. No shared secret or user
+identity is required yet; any same-user local process that can reach the
+loopback listener can submit requests. Do not expose the service through a
+proxy, tunnel, LAN bind, or public interface. OpenAPI/Swagger is the supported
+integration surface, while the bundled UI intentionally remains limited to
+Chat and Studio/read-only operations.
+
 ## 2. Guardian v2
 
 Guardian v2 is the final authority. A tool execution is allowed only when:
@@ -257,6 +267,12 @@ file and best-effort fsync the parent directory.
 Run receipts are reconstructed from persisted task events, including model
 providers, successful/failed model calls, fallback reasons, and approvals.
 They do not claim model use for deterministic or blocked workflows.
+
+Phase 10D.8 adds API-level regression coverage for the full proposal lifecycle,
+legacy 410/422 boundaries, canonical research verification, stale document
+evidence, coding patch hash binding/replay, task conflicts, and provider/consent
+privacy metadata. These tests exercise the real ASGI routes without treating
+the loopback boundary as caller authentication.
 
 ## 10. Audit integrity and privacy
 

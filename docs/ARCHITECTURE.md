@@ -54,6 +54,13 @@ Models do not:
 Python validates model output independently of model-side JSON/schema support.
 Provider changes must not alter task semantics or approved tool identities.
 
+The API's local-only dependency validates loopback peer, Host, Origin and fetch
+metadata. It is a network boundary, not user authentication: there is no
+shared-secret caller authentication yet, so same-user local processes can call
+the API. The service must not be exposed through a proxy, tunnel, or public
+interface. OpenAPI/Swagger is the supported integration surface; the bundled
+web UI intentionally exposes only Chat and Studio/read-only capabilities.
+
 ## 4. Workspace model
 
 The API accepts a `workspace_id`, never a caller-supplied raw filesystem path
@@ -422,3 +429,14 @@ Run receipts are derived from persisted task events. They report successful
 model providers/calls, fallback outcomes, and approval counts from the audit
 stream; deterministic tasks report no model/provider rather than fabricated
 metadata.
+
+## 20. Phase 10D integration status
+
+Phase 10D.1 through 10D.8 are implemented as the current hardening baseline:
+legacy inline side-effect routes return 410; canonical stores are shared by
+all API lifecycles; durable intents recover conservatively; task/step states and
+workspace conflicts are enforced; gateway routing applies configured modes,
+privacy classes, consent, limits and retries; document/coding evidence is
+verified; Project Health traversal is bounded; and the API-level E2E suite
+covers proposal creation, approval, execution, replay and tamper spot checks.
+Project test execution and GUI execution remain intentionally disabled.

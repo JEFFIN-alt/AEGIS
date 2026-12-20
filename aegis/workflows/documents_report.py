@@ -154,5 +154,15 @@ def start_documents_report(engine: TaskEngine, store: TaskStore, guardian,
     (staging / args["filename_txt"]).write_bytes(txt.encode())
     (staging / args["filename_json"]).write_bytes(js.encode())
     engine.store.transition_task(task.id, "awaiting_approval")
-    return {"task": engine.store.get_task(task.id), "proposal": proposal,
-            "excerpts": excerpts, "evidence_errors": evidence_errors}
+    return {
+        "task": engine.store.get_task(task.id),
+        "proposal": proposal,
+        "excerpts": excerpts,
+        "evidence_errors": evidence_errors,
+        "read_findings_summary": [
+            {
+                "check": "document_evidence",
+                "status": "ok" if excerpts else "warning",
+            }
+        ],
+    }

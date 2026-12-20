@@ -62,10 +62,28 @@ workspace files change only after separate approval and execution.
 - [Security](docs/SECURITY.md)
 - [Roadmap](docs/ROADMAP.md)
 
-The Task Engine is work in progress and is not yet wired to the API. The
-initial implementation is preserved on the local `wip/task-engine-phase2`
-branch and tag `taskengine-wip-base`; its current code requires the Phase 2
-hardening described in the roadmap.
+The current API is proposal/approval/execute driven for external fetches and
+all writes. Task and step state, durable intents, recovery, audit events and
+run receipts are persisted in the canonical application-data task store. The
+Swagger/OpenAPI surface is the supported integration surface; the bundled web
+UI is intentionally limited to Chat and Studio/read-only capabilities.
+
+### Phase 10D hardening status
+
+10D.1 legacy inline side-effect routes are disabled with HTTP 410; 10D.2
+canonical task, research-source and document-index storage is enforced; 10D.3
+durable intents and crash recovery protect approved execution; 10D.4 enforces
+task/step transitions and workspace conflicts; 10D.5 routes model calls through
+the configured gateway; 10D.6 verifies document evidence and coding patches;
+10D.7 bounds Project Health traversal and reports resource warnings; and 10D.8
+adds API-level end-to-end lifecycle regression coverage and keeps these docs in
+sync. Project test execution, GUI execution, and other inline side effects
+remain intentionally disabled.
+
+The loopback API has no shared-secret or user-authentication layer yet. The
+local-only host/origin checks are a network boundary, not caller identity or
+authorization. Run it only on a trusted machine and never expose it through a
+proxy, tunnel, or public interface.
 
 ## Local chat
 
@@ -150,9 +168,10 @@ automatic follow-up or email. Keep private URLs and secrets out of requests.
   go to the local model. No tools are provided. An empty selection abstains.
   An unavailable model, invalid selection or oversized input falls back to
   keyword ranking. The response's `method` records which path ran.
-* The source database and reports reside under `workspace/` by default.
-  They are unencrypted. The explicit request is the trusted local boundary.
-  The API has no user authentication.
+* Canonical source databases, document indexes and reports reside under AEGIS
+  application data, keyed by workspace/task. They are unencrypted by default.
+  The explicit request is the trusted local boundary; the API has no user
+  authentication or shared-secret caller authentication.
 
 For the optional live smoke test, run only when authorizing the specified
 public documentation page. It uses a temporary workspace and no model.
@@ -234,7 +253,9 @@ If the repository is private, GitHub access must be granted before cloning.
 - The example email-send tool is a **non-networked stub** even when approved.
 - The synthetic CSV demo does not verify URLs or research claims. The research endpoint checks excerpt provenance separately.
 - There is no autonomous planning loop, memory DB, Gmail OAuth or browser automation.
-- There is no persistent task state or audit log yet; each API call is one-shot. Task persistence, audit, and the proposal/approval lifecycle are planned for subsequent milestones.
+- Task state, audit events, durable intents, crash recovery and proposal replay
+  protection are implemented in the canonical task store. A shared-secret
+  caller-authentication layer is still planned.
 - GUI endpoints are Windows-only and experimental. `/agent/gui/act` rejects inline `approved` (HTTP 422) and returns HTTP 410 Gone when `dry_run=false`.
 - Legacy inline side-effect routes (`POST /research/report`, `POST /research/fetch`, `POST /studio/create`, `POST /demo/funding`, `POST /agent/run`, `POST /documents/index`, `POST /research/multi_report`) return HTTP 410 Gone. Side effects require the separate proposal/approval/execute lifecycle.
 - Never commit personal data, `.env`, OAuth tokens, model weights, benchmark results or real inbox contents.

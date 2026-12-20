@@ -33,7 +33,7 @@ from .guardian_v2 import GuardianV2
 from .tasks.store import TaskStore
 from .tool_specs import StrictModel, ToolSpec
 from .registry import ToolRegistry
-from .tasks.engine import TaskEngine
+from .tasks.engine import TaskConflictError, TaskEngine
 from .workspaces import list_workspaces, resolve_workspace
 from .research_store import resolve_workspace_id
 from .workflows.project_health import (
@@ -934,6 +934,8 @@ def create_task(request: TaskCreateRequest):
             },
             "read_findings_summary": result["read_findings_summary"],
         }
+    except TaskConflictError as exc:
+        raise HTTPException(409, str(exc)) from exc
     finally:
         store.close()
 

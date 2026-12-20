@@ -17,8 +17,7 @@ and be observed.
 
 ## Phase 2 — Task Engine Correctness
 
-**Status:** WIP — initial code exists on `wip/task-engine-phase2`;
-not yet hardened.
+**Status:** Implemented and hardened through Phase 10D.3/10D.4.
 
 - complete task and step state machines;
 - transactional database operations;
@@ -34,7 +33,7 @@ not yet hardened.
 
 ## Phase 3 — Guardian v2 and Approval Infrastructure
 
-**Status:** Planned.
+**Status:** Implemented as Guardian v2 and proposal/approval infrastructure.
 
 - typed tools and Guardian v2;
 - proposals and action-hash binding;
@@ -47,7 +46,8 @@ not yet hardened.
 
 ## Phase 4 — Verification and Safe Command Interface
 
-**Status:** Planned.
+**Status:** Implemented as the bounded verification and read-only command
+interface.
 
 - deterministic verification framework;
 - allowlisted read-only Git metadata commands;
@@ -58,8 +58,8 @@ not yet hardened.
 
 ## Phase 5 — Project Health Report
 
-**Status:** Implemented; hardening in progress for restart-safe staging,
-atomic verified writes, and replay-safe proposal execution.
+**Status:** Implemented and hardened with restart-safe staging, atomic verified
+writes, and replay-safe proposal execution.
 
 - fixed read-only deterministic Python workflow;
 - structure, README, LICENSE, dependencies, CI, test detection;
@@ -72,7 +72,7 @@ atomic verified writes, and replay-safe proposal execution.
 
 ## Phase 6 — Provider-independent Model Gateway
 
-**Status:** Implemented; Phase 7 hardening verification in progress.
+**Status:** Implemented and routed through the configured gateway.
 
 - provider/model abstraction;
 - capability/configuration routing;
@@ -83,7 +83,7 @@ atomic verified writes, and replay-safe proposal execution.
 **Dependencies:** Phases 2-5.
 
 ## Phase 7 — Privacy, Consent and Hybrid Intelligence
-**Status:** Implemented/pending verification.
+**Status:** Implemented, including privacy, consent, limits and fallback policy.
 
 - data-class enforcement;
 - consent and provider configuration;
@@ -95,7 +95,8 @@ atomic verified writes, and replay-safe proposal execution.
 **Dependencies:** Phases 3 and 6.
 
 ## Phase 8 — GitHub Monitoring
-**Status:** Hardening in progress; crash-safe reconciliation and mocked transport coverage.
+**Status:** Implemented with crash-safe reconciliation and mocked transport
+coverage.
 
 - OS-scheduled monitoring;
 - no custom scheduler;
@@ -106,8 +107,9 @@ atomic verified writes, and replay-safe proposal execution.
 **Dependencies:** Phases 3-7.
 
 ## Phase 9 — Document Intelligence and Research
-**Status:** Phase 9C completion; document/multi-source proposal-gated reports,
-verified evidence, model-summary fallback and restart-safe staging.
+**Status:** Implemented through Phase 10D.6; document/multi-source
+proposal-gated reports, verified evidence, model-summary fallback and
+restart-safe staging are covered.
 
 - bounded document readers;
 - evidence/research provenance;
@@ -118,8 +120,9 @@ verified evidence, model-summary fallback and restart-safe staging.
 **Dependencies:** Phases 3-7.
 
 ## Phase 10 — Bounded Coding Assistant
-**Status:** 10B patch core implemented/pending full verification; model-assisted
-explanation/evaluation remain later Phase 10 work.
+**Status:** Implemented through Phase 10D.8; bounded coding analysis and
+proposal-gated patch execution are integrated and regression-tested. Model-
+assisted explanation remains optional and unverified.
 
 - bounded code/workspace operations;
 - proposals and verification;
@@ -128,6 +131,34 @@ explanation/evaluation remain later Phase 10 work.
   subsystem exists.
 
 **Dependencies:** Phases 2-9.
+
+## Phase 10D — Trustworthy Execution and Integration Hardening
+
+**Status:** Implemented through 10D.8 on the current hardening line.
+
+- **10D.1:** legacy inline side-effect routes disabled with HTTP 410 and
+  strict request models reject inline approval fields.
+- **10D.2:** task, research-source and document-index canonical app-data stores
+  are shared across API paths and legacy research rows migrate idempotently.
+- **10D.3:** proposal-linked durable intents, atomic authorization and
+  conservative crash recovery protect external/write execution.
+- **10D.4:** task/step state transitions, workspace serialization, cancellation
+  and replay/expiry enforcement are explicit and tested.
+- **10D.5:** configured model-gateway modes, provider privacy classes, consent,
+  usage limits and retry accounting are enforced without key exposure.
+- **10D.6:** document evidence is re-read and hash-checked; coding analysis and
+  patches are bounded, proposal-gated, hash-bound and atomically verified.
+- **10D.7:** Project Health uses one bounded traversal with depth/file/read/text
+  caps, link/escape rejection and recorded resource warnings.
+- **10D.8:** API-level E2E regression tests cover proposal creation, approval,
+  execution, replay, canonical research verification, stale evidence, patch
+  hashes, task conflicts, consent metadata and legacy route boundaries; README,
+  architecture and security claims are aligned with the implementation.
+
+Project test execution, GUI execution, autonomous planning and public
+unauthenticated deployment remain intentionally out of scope. The loopback API
+still lacks shared-secret caller authentication, so it must remain on a trusted
+machine and must not be exposed through a proxy or tunnel.
 
 ## Out of scope
 
