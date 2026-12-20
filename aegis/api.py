@@ -35,6 +35,7 @@ from .tool_specs import StrictModel, ToolSpec
 from .registry import ToolRegistry
 from .tasks.engine import TaskEngine
 from .workspaces import list_workspaces, resolve_workspace
+from .research_store import resolve_workspace_id
 from .workflows.project_health import (
     REPORT_WRITE_SPEC,
     start_project_health,
@@ -407,7 +408,7 @@ def agent_research(request: AgentResearchRequest):
                 workspace(),
                 request.quote,
                 guardian=guardian,
-                workspace_id="default",
+                workspace_id=resolve_workspace_id(workspace()),
             )
         finally:
             store.close()
