@@ -48,10 +48,10 @@ def start_documents_report(engine: TaskEngine, store: TaskStore, guardian,
     index.close()
     engine.mark_step_running(task.id, "load_index")
     engine.complete_step(task.id, "load_index", "executed")
-    engine.complete_step(task.id, "load_index", "verified")
+    engine.transition_step(task.id, "load_index", "verified")
     engine.mark_step_running(task.id, "verify_excerpts")
     engine.complete_step(task.id, "verify_excerpts", "executed")
-    engine.complete_step(task.id, "verify_excerpts", "verified")
+    engine.transition_step(task.id, "verify_excerpts", "verified")
     now = datetime.now(timezone.utc).isoformat()
     lines = [
         "AEGIS Document Report", f"Question: {question}", f"Workspace: {workspace_id}",

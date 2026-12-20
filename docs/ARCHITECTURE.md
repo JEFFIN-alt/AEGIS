@@ -113,6 +113,13 @@ Additional rules:
 
 - A step cannot execute outside an authorized task/workflow state.
 - A step cannot move from pending directly to verified.
+- Step transitions are enforced at the `TaskStore` persistence boundary via
+  `transition_step()`, `update_step()` (when `status` is supplied), and
+  `complete_step()`, raising `InvalidStepTransitionError` for invalid or
+  unknown statuses. Metadata-only `update_step()` calls omit `status`.
+- `TaskEngine.complete_step()` accepts only `running -> {executed, failed,
+  unknown}`; subsequent transitions such as `executed -> verified` go through
+  `transition_step()`.
 - `unknown` is not assumed to be applied or not applied.
 - Reconciliation may move unknown to pending, verified, or failed only with
   valid evidence.
@@ -149,8 +156,17 @@ During crash recovery:
 Reconciliation contracts are tool-specific. A generic provider hook is not
 sufficient unless it has verifiable tool-specific evidence.
 
-`retry_safe` is enforced; retry of a non-safe operation requires an explicit
-safe strategy or provider/tool guarantee.
+`retry_safe` is enforced; when an open intent reconciles as `not_applied` and
+`retry_safe` is `False`, recovery does **not** reset the step to `pending` for
+automatic retry. Instead, it leaves the step `unknown`, appends a
+`retry_blocked` event, and transitions the task to `paused_unknown`.
+
+Idempotency enforcement is atomic inside `TaskStore.create_intent()`:
+`idempotency="supported"` requires a non-empty `idempotency_key` and returns
+the existing intent if `(task_id, step_id, idempotency_key)` is open or
+reconciled `completed` (rejecting non-completed reconciled keys);
+`idempotency="unsupported"` rejects any `idempotency_key`; a second open
+intent for the same `(task_id, step_id)` is always rejected.
 
 ## 8. Cancellation
 

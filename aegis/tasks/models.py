@@ -78,6 +78,7 @@ VALID_STEP_TRANSITIONS: dict[str, set[str]] = {
 }
 
 TERMINAL_TASK_STATUSES = {"completed", "partial", "failed", "cancelled"}
+TERMINAL_STEP_STATUSES = {"verified", "unverified", "failed", "skipped"}
 ACTIVE_TASK_STATUSES = {
     "draft",
     "awaiting_approval",
@@ -104,13 +105,25 @@ def canonical_sha256(obj: Any) -> str:
     return hashlib.sha256(canonical_json(obj).encode("utf-8")).hexdigest()
 
 
+def is_terminal_step_status(status: str) -> bool:
+    return status in TERMINAL_STEP_STATUSES
+
+
 def validate_transition(current: str, new: str) -> None:
-    if new not in VALID_TASK_TRANSITIONS.get(current, set()):
+    if current not in VALID_TASK_TRANSITIONS:
+        raise ValueError(f"Unknown task status: {current}")
+    if new not in VALID_TASK_TRANSITIONS:
+        raise ValueError(f"Unknown task status: {new}")
+    if new not in VALID_TASK_TRANSITIONS[current]:
         raise ValueError(f"Invalid task transition: {current} -> {new}")
 
 
 def validate_step_transition(current: str, new: str) -> None:
-    if new not in VALID_STEP_TRANSITIONS.get(current, set()):
+    if current not in VALID_STEP_TRANSITIONS:
+        raise ValueError(f"Unknown step status: {current}")
+    if new not in VALID_STEP_TRANSITIONS:
+        raise ValueError(f"Unknown step status: {new}")
+    if new not in VALID_STEP_TRANSITIONS[current]:
         raise ValueError(f"Invalid step transition: {current} -> {new}")
 
 

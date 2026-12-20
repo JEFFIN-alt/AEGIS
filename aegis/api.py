@@ -808,8 +808,9 @@ def create_task(request: TaskCreateRequest):
             engine.mark_step_running(task.id, "static_analysis")
             engine.complete_step(task.id, "static_analysis", "executed",
                                  verification={"request_hash": findings["request_hash"]})
-            engine.complete_step(task.id, "static_analysis", "verified",
-                                 verification={"request_hash": findings["request_hash"]})
+            engine.transition_step(task.id, "static_analysis", "verified",
+                                   verification={"request_hash": findings["request_hash"]})
+            engine.store.transition_task(task.id, "verifying")
             engine.store.transition_task(task.id, "completed",
                                          result={"findings": findings, "model_summary": model_note})
             return {"task_id": task.id, "status": "completed",
@@ -953,7 +954,7 @@ def execute_proposal(proposal_id: str):
                 )
                 after = git_checkpoint(root)
                 engine.complete_step(proposal.task_id, "apply_patch", "executed", verification=result)
-                engine.complete_step(proposal.task_id, "apply_patch", "verified", verification=result)
+                engine.transition_step(proposal.task_id, "apply_patch", "verified", verification=result)
                 engine.store.transition_task(proposal.task_id, "verifying")
                 engine.store.transition_task(
                     proposal.task_id,
@@ -1074,7 +1075,7 @@ def execute_proposal(proposal_id: str):
                     "json_sha256": written["json_sha256"],
                 },
             )
-            engine.complete_step(
+            engine.transition_step(
                 proposal.task_id,
                 "write_report",
                 "verified",

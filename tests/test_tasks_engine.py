@@ -160,10 +160,10 @@ class TestTaskEngine(unittest.TestCase):
             verification={"verified": True},
         )
         self.assertEqual(executed.status, "executed")
-        done = self.engine.complete_step(
+        done = self.engine.transition_step(
             task.id,
             "s1",
-            status="verified",
+            "verified",
             verification={"verified": True},
         )
         self.assertEqual(done.status, "verified")
@@ -218,7 +218,9 @@ class TestTaskEngine(unittest.TestCase):
         self.engine.add_step(
             task.id, "s1", 0, "tool.x", "1", {}, "write", "project"
         )
-        intent = self.engine.create_step_intent(task.id, "s1", "h1")
+        intent = self.engine.create_step_intent(
+            task.id, "s1", "h1", retry_safe=True
+        )
         self.engine.mark_step_running(task.id, "s1", intent_id=intent.id)
 
         self.engine.recover(reconcile_hooks={"tool.x": lambda _i: "not_applied"})
@@ -309,8 +311,8 @@ class TestTaskEngineHardening(unittest.TestCase):
         )
         self.engine.mark_step_running(task.id, "s1", intent_id=intent.id)
         self.engine.recover({"tool.x": lambda _i: "not_applied"})
-        self.assertEqual(self.store.get_step(task.id, "s1").status, "pending")
-        self.assertEqual(self.store.get_task(task.id).status, "paused")
+        self.assertEqual(self.store.get_step(task.id, "s1").status, "unknown")
+        self.assertEqual(self.store.get_task(task.id).status, "paused_unknown")
         types = [event.event_type for event in self.store.get_events(task.id)]
         self.assertIn("retry_blocked", types)
 

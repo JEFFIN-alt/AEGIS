@@ -63,8 +63,8 @@ def start_coding_patch(engine: TaskEngine, store, guardian,
     engine.mark_step_running(task.id, "validate_target")
     engine.complete_step(task.id, "validate_target", "executed",
                          verification={"old_sha256": patch["old_sha256"]})
-    engine.complete_step(task.id, "validate_target", "verified",
-                         verification={"old_sha256": patch["old_sha256"]})
+    engine.transition_step(task.id, "validate_target", "verified",
+                           verification={"old_sha256": patch["old_sha256"]})
 
     args = {
         "workspace_id": workspace_id,

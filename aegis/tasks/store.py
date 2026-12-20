@@ -23,7 +23,9 @@ from .models import (
     TaskStep,
     canonical_json,
     canonical_sha256,
+    is_terminal_step_status,
     utc_now_iso,
+    validate_step_transition,
     validate_transition,
 )
 
@@ -37,6 +39,10 @@ class TaskNotFoundError(TaskStoreError):
 
 
 class InvalidTransitionError(TaskStoreError):
+    pass
+
+
+class InvalidStepTransitionError(InvalidTransitionError):
     pass
 
 
@@ -485,6 +491,92 @@ class TaskStore:
             ).fetchone()
         return int(row["n"])
 
+    def transition_step(
+        self,
+        task_id: str,
+        step_id: str,
+        new_status: str,
+        *,
+        started_at: Any = _UNSET,
+        finished_at: Any = _UNSET,
+        result_summary: dict[str, Any] | None = None,
+        verification: dict[str, Any] | None = None,
+        intent_id: str | None = None,
+        event_type: str | None = None,
+        event_payload: dict[str, Any] | None = None,
+    ) -> TaskStep:
+        if result_summary is not None and _json_bytes(result_summary) > MAX_EVENT_PAYLOAD_BYTES:
+            raise ValueError("result_summary exceeds bound")
+        if verification is not None and _json_bytes(verification) > MAX_EVENT_PAYLOAD_BYTES:
+            raise ValueError("verification exceeds bound")
+        with self._write_transaction() as connection:
+            row = connection.execute(
+                "SELECT * FROM task_steps WHERE task_id=? AND step_id=?", (task_id, step_id)
+            ).fetchone()
+            if row is None:
+                raise TaskNotFoundError(f"Step not found: {task_id}/{step_id}")
+            current_status = row["status"]
+            try:
+                validate_step_transition(current_status, new_status)
+            except ValueError as exc:
+                raise InvalidStepTransitionError(str(exc)) from exc
+            now = utc_now_iso()
+            fields: list[str] = ["status=?"]
+            params: list[Any] = [new_status]
+            if started_at is not _UNSET:
+                fields.append("started_at=?")
+                params.append(started_at)
+            if finished_at is not _UNSET:
+                fields.append("finished_at=?")
+                params.append(finished_at)
+            elif is_terminal_step_status(new_status):
+                fields.append("finished_at=?")
+                params.append(now)
+            if result_summary is not None:
+                fields.append("result_summary_json=?")
+                params.append(canonical_json(result_summary))
+            if verification is not None:
+                fields.append("verification_json=?")
+                params.append(canonical_json(verification))
+            if intent_id is not None:
+                fields.append("intent_id=?")
+                params.append(intent_id)
+            params.extend([task_id, step_id])
+            connection.execute(
+                f"UPDATE task_steps SET {', '.join(fields)} WHERE task_id=? AND step_id=?",
+                params,
+            )
+            if new_status in {"executed", "verified"}:
+                intents = connection.execute(
+                    "SELECT * FROM step_intents "
+                    "WHERE task_id=? AND step_id=? AND reconciled_at IS NULL",
+                    (task_id, step_id),
+                ).fetchall()
+                for intent_row in intents:
+                    intent = self._row_to_intent(intent_row)
+                    connection.execute(
+                        "UPDATE step_intents SET reconciled_at=?, reconcile_outcome=? WHERE id=?",
+                        (now, "completed", intent.id),
+                    )
+                    self._append_event_in_tx(
+                        connection,
+                        task_id,
+                        "intent_reconciled",
+                        {"intent_id": intent.id, "outcome": "completed"},
+                        step_id,
+                    )
+            payload = {"from": current_status, "to": new_status}
+            if event_payload:
+                payload.update(event_payload)
+            self._append_event_in_tx(
+                connection,
+                task_id,
+                event_type or "step_status_changed",
+                payload,
+                step_id,
+            )
+        return self.get_step(task_id, step_id)  # type: ignore[return-value]
+
     def update_step(
         self,
         task_id: str,
@@ -508,6 +600,10 @@ class TaskStore:
             fields: list[str] = []
             params: list[Any] = []
             if status is not None:
+                try:
+                    validate_step_transition(row["status"], status)
+                except ValueError as exc:
+                    raise InvalidStepTransitionError(str(exc)) from exc
                 fields.append("status=?")
                 params.append(status)
             if started_at is not _UNSET:
@@ -555,9 +651,56 @@ class TaskStore:
         retry_safe: bool = False,
         idempotency: str = "unsupported",
     ) -> StepIntent:
+        if idempotency == "supported":
+            if not idempotency_key:
+                raise ValueError("supported idempotency requires an idempotency_key")
+        elif idempotency == "unsupported":
+            if idempotency_key is not None:
+                raise ValueError(
+                    "unsupported idempotency does not accept an idempotency_key"
+                )
+        else:
+            raise ValueError("invalid idempotency mode")
+
         intent_id = uuid.uuid4().hex
         now = utc_now_iso()
         with self._write_transaction() as connection:
+            if (
+                connection.execute(
+                    "SELECT 1 FROM task_steps WHERE task_id=? AND step_id=?",
+                    (task_id, step_id),
+                ).fetchone()
+                is None
+            ):
+                raise TaskNotFoundError(f"Step not found: {task_id}/{step_id}")
+
+            if idempotency == "supported":
+                existing_row = connection.execute(
+                    "SELECT * FROM step_intents "
+                    "WHERE task_id=? AND step_id=? AND idempotency_key=? "
+                    "ORDER BY created_at DESC LIMIT 1",
+                    (task_id, step_id, idempotency_key),
+                ).fetchone()
+                if existing_row is not None:
+                    existing = self._row_to_intent(existing_row)
+                    if (
+                        existing.reconciled_at is None
+                        or existing.reconcile_outcome == "completed"
+                    ):
+                        return existing
+                    raise TaskStoreError(
+                        f"idempotency_key {idempotency_key!r} already exists with "
+                        f"outcome {existing.reconcile_outcome!r}"
+                    )
+
+            open_row = connection.execute(
+                "SELECT id FROM step_intents "
+                "WHERE task_id=? AND step_id=? AND reconciled_at IS NULL LIMIT 1",
+                (task_id, step_id),
+            ).fetchone()
+            if open_row is not None:
+                raise TaskStoreError("an open intent already exists for this step")
+
             connection.execute(
                 "INSERT INTO step_intents "
                 "(id,task_id,step_id,action_hash,idempotency_key,retry_safe,idempotency,created_at) "
@@ -662,6 +805,10 @@ class TaskStore:
             ).fetchone()
             if row is None:
                 raise TaskNotFoundError(f"Step not found: {task_id}/{step_id}")
+            try:
+                validate_step_transition(row["status"], status)
+            except ValueError as exc:
+                raise InvalidStepTransitionError(str(exc)) from exc
             now = utc_now_iso()
             connection.execute(
                 "UPDATE task_steps SET status=?, finished_at=?, "

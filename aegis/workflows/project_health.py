@@ -534,7 +534,7 @@ def start_project_health(
         }[item["check"]]
         engine.mark_step_running(task.id, step_id)
         engine.complete_step(task.id, step_id, "executed", verification={"check": item["check"]})
-        engine.complete_step(task.id, step_id, "verified", verification={"check": item["check"]})
+        engine.transition_step(task.id, step_id, "verified", verification={"check": item["check"]})
 
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     model_note = "Model summary: not requested (deterministic report only)"
