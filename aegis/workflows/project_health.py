@@ -66,7 +66,24 @@ def _relative(root: Path, path: Path) -> str:
         raise
 
 
+def _display_relative(root: Path, path: Path) -> str:
+    """Return a safe lexical path for warnings, including escaping links."""
+    try:
+        return path.relative_to(root).as_posix()
+    except ValueError:
+        return path.name
+
+
+def _is_link_or_junction(path: Path) -> bool:
+    try:
+        is_junction = getattr(path, "is_junction", lambda: False)()
+    except OSError:
+        is_junction = True
+    return path.is_symlink() or is_junction
+
+
 def safe_walk(root: Path) -> tuple[list[Path], list[dict[str, Any]]]:
+    """Bounded, deterministic, link-safe file inventory for all PHR scans."""
     root = root.resolve(strict=True)
     files: list[Path] = []
     warnings: list[dict[str, Any]] = []
@@ -77,28 +94,91 @@ def safe_walk(root: Path) -> tuple[list[Path], list[dict[str, Any]]]:
         except ValueError:
             dirs[:] = []
             continue
+        dirs.sort()
+        names.sort()
         if depth >= MAX_DEPTH:
             dirs[:] = []
-        dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not (current_path / d).is_symlink()]
-        for name in names:
-            path = current_path / name
+            if names:
+                warnings.append({
+                    "path": _display_relative(root, current_path),
+                    "reason": "depth_cap",
+                })
+        retained_dirs = []
+        for directory in dirs:
+            path = current_path / directory
+            if directory in SKIP_DIRS or DENY_NAMES.search(directory):
+                continue
             try:
                 resolved = path.resolve(strict=False)
-                if path.is_symlink() or not resolved.is_relative_to(root):
-                    warnings.append({"path": _relative(root, path), "reason": "linked_or_escape"})
+                if _is_link_or_junction(path) or not resolved.is_relative_to(root):
+                    warnings.append({
+                        "path": _display_relative(root, path),
+                        "reason": "linked_or_escape",
+                    })
                     continue
             except (OSError, RuntimeError):
-                warnings.append({"path": _relative(root, path), "reason": "resolve_failed"})
+                warnings.append({
+                    "path": _display_relative(root, path),
+                    "reason": "resolve_failed",
+                })
+                continue
+            retained_dirs.append(directory)
+        dirs[:] = retained_dirs
+        for name in names:
+            path = current_path / name
+            if DENY_NAMES.search(name):
+                continue
+            try:
+                resolved = path.resolve(strict=False)
+                if _is_link_or_junction(path) or not resolved.is_relative_to(root):
+                    warnings.append({
+                        "path": _display_relative(root, path),
+                        "reason": "linked_or_escape",
+                    })
+                    continue
+            except (OSError, RuntimeError):
+                warnings.append({
+                    "path": _display_relative(root, path),
+                    "reason": "resolve_failed",
+                })
                 continue
             if len(files) >= MAX_FILES:
-                warnings.append({"path": _relative(root, path), "reason": "file_cap"})
-                break
-            files.append(path)
+                warnings.append({
+                    "path": _display_relative(root, path),
+                    "reason": "file_cap",
+                })
+                return files, warnings
+            if path.is_file():
+                files.append(path)
     return files, warnings
 
 
+def _bounded_read(path: Path) -> bytes:
+    with path.open("rb") as stream:
+        return stream.read(MAX_READ_BYTES + 1)[:MAX_READ_BYTES]
+
+
+def _root_files(root: Path) -> tuple[list[Path], list[dict[str, Any]]]:
+    files, warnings = safe_walk(root)
+    return [path for path in files if path.parent.resolve() == root.resolve()], warnings
+
+
 def scan_structure(root: Path) -> dict:
-    files = {_relative(root, p) for p in root.rglob("*") if p.is_file()}
+    inventory, walk_warnings = safe_walk(root)
+    files = {_relative(root, p) for p in inventory}
+    root_resolved = root.resolve(strict=True)
+    safe_src = (root / "src").resolve(strict=False)
+    safe_tests = (root / "tests").resolve(strict=False)
+    src_exists = (
+        (root / "src").is_dir()
+        and not _is_link_or_junction(root / "src")
+        and safe_src.is_relative_to(root_resolved)
+    )
+    tests_exists = (
+        (root / "tests").is_dir()
+        and not _is_link_or_junction(root / "tests")
+        and safe_tests.is_relative_to(root_resolved)
+    )
     evidence = {
         "readme": sorted(p for p in files if p.lower().startswith("readme")),
         "license": sorted(p for p in files if p.lower().startswith("license")),
@@ -106,9 +186,10 @@ def scan_structure(root: Path) -> dict:
             p for p in files
             if p.startswith("requirements") or p in {"pyproject.toml", "package.json"}
         ),
-        "src": (root / "src").is_dir(),
-        "tests": (root / "tests").is_dir(),
+        "src": src_exists,
+        "tests": tests_exists,
         "ci": sorted(p for p in files if p.startswith(".github/workflows/")),
+        "walk_warnings": walk_warnings[:50],
     }
     missing = []
     if not evidence["readme"]:
@@ -126,11 +207,16 @@ def scan_structure(root: Path) -> dict:
 
 
 def scan_docs(root: Path) -> dict:
-    readmes = sorted(p for p in root.iterdir() if p.is_file() and p.name.lower().startswith("readme"))
+    root_files, walk_warnings = _root_files(root)
+    readmes = sorted(p for p in root_files if p.name.lower().startswith("readme"))
     if not readmes:
-        return finding("docs", "missing", {"readme": []}, "README not found")
+        return finding(
+            "docs", "missing",
+            {"readme": [], "walk_warnings": walk_warnings[:50]},
+            "README not found",
+        )
     readme = readmes[0]
-    data = readme.read_bytes()[:MAX_READ_BYTES]
+    data = _bounded_read(readme)
     text = data.decode("utf-8", errors="replace")
     title = any(line.lstrip().startswith("#") for line in text.splitlines())
     placeholders = "TODO" in text or "Lorem" in text
@@ -140,25 +226,25 @@ def scan_docs(root: Path) -> dict:
         "sha256": hashlib.sha256(data).hexdigest(),
         "title_line": title,
         "placeholders": placeholders,
+        "walk_warnings": walk_warnings[:50],
     }
     status = "warning" if not title or placeholders or not data else "ok"
     return finding("docs", status, evidence, "README sanity check")
 
 
 def scan_license(root: Path) -> dict:
-    candidates = sorted(
-        p for p in root.iterdir()
-        if p.is_file() and p.name.lower().startswith("license")
-    )
+    root_files, walk_warnings = _root_files(root)
+    candidates = sorted(p for p in root_files if p.name.lower().startswith("license"))
     if not candidates:
         return finding(
             "license",
             "missing",
-            {"license_detected": None, "license_file": None},
+            {"license_detected": None, "license_file": None,
+             "walk_warnings": walk_warnings[:50]},
             "LICENSE file not found",
         )
     path = candidates[0]
-    data = path.read_bytes()[:MAX_READ_BYTES]
+    data = _bounded_read(path)
     text = data.decode("utf-8", errors="replace").lower()
     name = path.name
     detected = None
@@ -179,6 +265,7 @@ def scan_license(root: Path) -> dict:
         "license_file": path.name,
         "sha256": hashlib.sha256(data).hexdigest(),
         "bytes": len(data),
+        "walk_warnings": walk_warnings[:50],
     }
     return finding(
         "license",
@@ -189,14 +276,19 @@ def scan_license(root: Path) -> dict:
 
 
 def scan_dependencies(root: Path) -> dict:
-    manifests = sorted(root.glob("requirements*.txt")) + [
-        p for p in (root / "pyproject.toml", root / "package.json") if p.is_file()
-    ]
+    root_files, walk_warnings = _root_files(root)
+    manifests = sorted(
+        p for p in root_files
+        if p.name.startswith("requirements") and p.suffix.lower() == ".txt"
+    )
+    manifests.extend(
+        p for p in root_files if p.name in {"pyproject.toml", "package.json"}
+    )
     count = 0
     unpinned = []
     for path in manifests:
         try:
-            data = path.read_text(encoding="utf-8", errors="replace")[:MAX_READ_BYTES]
+            data = _bounded_read(path).decode("utf-8", errors="replace")
         except OSError:
             continue
         if path.name.startswith("requirements"):
@@ -215,6 +307,7 @@ def scan_dependencies(root: Path) -> dict:
         "manifests": [p.name for p in manifests],
         "count": count,
         "advisory_unpinned": unpinned[:20],
+        "walk_warnings": walk_warnings[:50],
     }
     return finding(
         "dependencies",
@@ -225,39 +318,43 @@ def scan_dependencies(root: Path) -> dict:
 
 
 def scan_ci(root: Path) -> dict:
-    workflows = (
-        sorted((root / ".github" / "workflows").glob("*"))
-        if (root / ".github" / "workflows").is_dir()
-        else []
+    inventory, walk_warnings = safe_walk(root)
+    root_resolved = root.resolve(strict=True)
+    workflows = sorted(
+        p for p in inventory
+        if ".github" in p.relative_to(root_resolved).parts
+        and p.relative_to(root_resolved).parts[:2] == (".github", "workflows")
+        and p.suffix.lower() in {".yml", ".yaml"}
     )
-    workflows = [p for p in workflows if p.suffix.lower() in {".yml", ".yaml"}]
     checked = []
     missing_permissions = []
     for path in workflows:
-        data = path.read_text(encoding="utf-8", errors="replace")[:MAX_READ_BYTES]
+        data = _bounded_read(path).decode("utf-8", errors="replace")
         checked.append(path.name)
         if "permissions:" not in data:
             missing_permissions.append(path.name)
-    evidence = {"workflows": checked, "missing_permissions": missing_permissions}
+    evidence = {
+        "workflows": checked,
+        "missing_permissions": missing_permissions,
+        "walk_warnings": walk_warnings[:50],
+    }
     status = "ok" if workflows and not missing_permissions else ("warning" if workflows else "missing")
     return finding("ci", status, evidence, "CI workflow presence and permissions check")
 
 
 def scan_tests(root: Path) -> dict:
+    inventory, walk_warnings = safe_walk(root)
     detected = []
-    for path in root.rglob("*"):
-        if path.is_file() and (path.name.startswith("test_") or path.name.endswith("_test.py")):
-            try:
-                rel = _relative(root, path)
-            except ValueError:
-                continue
-            detected.append(rel)
+    for path in inventory:
+        if path.name.startswith("test_") or path.name.endswith("_test.py"):
+            detected.append(_relative(root, path))
             if len(detected) >= 200:
                 break
     evidence = {
         "detected_tests": detected,
         "count": len(detected),
         "executed": False,
+        "walk_warnings": walk_warnings[:50],
     }
     return finding(
         "tests",
@@ -268,17 +365,21 @@ def scan_tests(root: Path) -> dict:
 
 
 def scan_large_files(root: Path) -> dict:
+    inventory, walk_warnings = safe_walk(root)
     items = []
-    for path in root.rglob("*"):
-        if path.is_file() and not path.is_symlink():
-            try:
-                size = path.stat().st_size
-            except OSError:
-                continue
-            if size > LARGE_FILE_BYTES:
-                items.append({"path": _relative(root, path), "bytes": size})
+    for path in inventory:
+        try:
+            size = path.stat().st_size
+        except OSError:
+            continue
+        if size > LARGE_FILE_BYTES:
+            items.append({"path": _relative(root, path), "bytes": size})
     items.sort(key=lambda item: (-item["bytes"], item["path"]))
-    evidence = {"files": items[:20], "count": len(items)}
+    evidence = {
+        "files": items[:20],
+        "count": len(items),
+        "walk_warnings": walk_warnings[:50],
+    }
     return finding("large_files", "warning" if items else "ok", evidence, "Files larger than 5MB")
 
 
@@ -288,22 +389,20 @@ def scan_secrets(root: Path) -> dict:
     text_files = 0
     for path in files:
         rel = _relative(root, path)
-        if DENY_NAMES.search(path.name) or any(part in SKIP_DIRS for part in rel.split("/")):
-            continue
         try:
             size = path.stat().st_size
             if size > MAX_READ_BYTES:
                 continue
         except OSError:
             continue
+        if text_files >= MAX_TEXT_FILES:
+            break
         try:
-            data = path.read_bytes()
+            data = _bounded_read(path)
             text = data.decode("utf-8")
         except (OSError, UnicodeDecodeError):
             continue
         text_files += 1
-        if text_files > MAX_TEXT_FILES:
-            break
         for pattern_id, regex in SECRET_PATTERNS:
             for match in regex.finditer(text):
                 line = text.count("\n", 0, match.start()) + 1

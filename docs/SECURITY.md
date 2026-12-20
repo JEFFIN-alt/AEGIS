@@ -183,6 +183,12 @@ Reports are written under application data only through the approval-gated
 Staging and final reports are bounded and verified; final writes are atomic
 and matching retries are treated idempotently.
 
+Every Project Health scan uses the same bounded, deterministic, read-only
+filesystem walker. It rejects symlinks and junctions, verifies containment,
+skips deny-listed/irrelevant directories, and enforces uniform file-count,
+depth, read-byte, and text-file limits. Link escapes and cap hits are recorded
+as warnings; no scan follows a link or reads deny-listed secret files.
+
 ## 7. Data classes and provider policy
 
 | Data class | Default handling | Hosted provider | Local provider |

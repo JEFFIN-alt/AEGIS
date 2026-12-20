@@ -384,6 +384,13 @@ remain deterministic and authoritative; model text is bounded, labeled
 unverified, and stored as staging along with the report. Model/provider
 failures fall back to explicit unavailable notes.
 
+All Project Health filesystem checks share one deterministic, read-only walker.
+It rejects symlinks/junctions and escaping paths, skips deny-listed and
+irrelevant directories, sorts traversal, and enforces the common file-count,
+depth, read-byte, and text-file caps. Structure, documentation, dependency,
+CI, test, large-file, and secret checks derive their candidates from that
+bounded inventory; test discovery never executes tests.
+
 Phase 7 hardening coverage includes consent grant/revoke effects, provider
 metadata without key exposure, route gating, Project Health model-summary
 validation/fallback, audit hashing, and restart-safe staged reports.
