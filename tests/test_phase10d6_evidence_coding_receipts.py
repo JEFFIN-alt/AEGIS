@@ -186,8 +186,9 @@ class TestPhase10D6EvidenceCodingReceipts(unittest.TestCase):
         new_hash = hashlib.sha256(new.encode()).hexdigest()
         with patch("aegis.coding.workspace_patch._fsync_parent") as fsync_parent:
             apply_workspace_patch(self.root, "README.md", old_hash, new, new_hash)
-        fsync_parent.assert_called_once_with(self.root)
-
+        fsync_parent.assert_called_once()
+called_path = fsync_parent.call_args.args[0]
+self.assertEqual(Path(called_path).resolve(), self.root.resolve())
     def test_receipt_is_derived_from_persisted_model_and_approval_events(self):
         task = self.store.create_task("documents_report", "workspace", {})
         self.store.append_event(task.id, "proposal_approved", {"proposal_id": "p1"})
