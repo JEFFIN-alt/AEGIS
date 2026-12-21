@@ -1,4 +1,4 @@
-/* AEGIS Phase 11A: unified shell, dashboard, task approvals, and chat. */
+/* AEGIS Phase 12A: human-friendly skill UI + preserved Phase 11B Advanced views. */
 
 // ---------------------------------------------------------------------------
 // DOM and API helpers
@@ -61,7 +61,79 @@ function clear(node) {
 }
 
 function setText(id, value) {
-  el(id).textContent = value == null ? "" : String(value);
+  const node = el(id);
+  if (node) node.textContent = value == null ? "" : String(value);
+}
+
+function showError(id, message) {
+  const node = el(id);
+  if (!node) return;
+  clear(node);
+  if (message) node.append(create("div", message, "error"));
+}
+
+function relativeTime(iso) {
+  if (!iso) return "just now";
+  const parsed = Date.parse(String(iso));
+  if (Number.isNaN(parsed)) return String(iso);
+  const diffSec = Math.max(0, Math.floor((Date.now() - parsed) / 1000));
+  if (diffSec < 45) return "just now";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay < 30) return `${diffDay}d ago`;
+  return String(iso).slice(0, 10);
+}
+
+function greetingText() {
+  const hour = new Date().getHours();
+  if (hour < 12) return "Good morning.";
+  if (hour < 18) return "Good afternoon.";
+  return "Good evening.";
+}
+
+const FRIENDLY_CHECK_META = {
+  structure: {emoji: "📁", label: "Project structure"},
+  docs: {emoji: "📘", label: "README"},
+  license: {emoji: "⚖️", label: "License"},
+  dependencies: {emoji: "📦", label: "Dependencies"},
+  ci: {emoji: "🔁", label: "CI"},
+  tests: {emoji: "🧪", label: "Test discovery"},
+  large_files: {emoji: "🧱", label: "Large files"},
+  secrets: {emoji: "🔒", label: "Secrets scan"},
+  git: {emoji: "🌿", label: "Git"},
+};
+
+function friendlyTaskTitle(task) {
+  const ws = task.workspace_id || "default";
+  switch (task.kind) {
+    case "project_health": return `Checked ${ws} project`;
+    case "coding_analysis": return `Explained a file in ${ws}`;
+    case "coding_patch": return `Proposed a change in ${ws}`;
+    case "documents_report": return `Searched documents in ${ws}`;
+    default: return String(task.kind || "Task");
+  }
+}
+
+function friendlyStatusGlyph(status) {
+  switch (String(status || "").toLowerCase()) {
+    case "completed": return {glyph: "✓", cls: "ok"};
+    case "awaiting_approval": return {glyph: "⚠", cls: "warn"};
+    case "cancelled": return {glyph: "⊘", cls: "muted"};
+    case "failed": return {glyph: "✕", cls: "bad"};
+    case "running": return {glyph: "⏳", cls: "warn"};
+    default: return {glyph: "•", cls: "muted"};
+  }
+}
+
+function friendlyStatusPill(status) {
+  const st = String(status || "").toLowerCase();
+  if (st === "ok") return create("span", "ok", "pill ok");
+  if (st === "warning") return create("span", "warning", "pill warn");
+  if (st === "missing" || st === "error") return create("span", st, "pill bad");
+  return create("span", st || "info", "pill info");
 }
 
 function statusTone(value) {
@@ -102,12 +174,6 @@ function appendDetail(parent, label, value) {
   parent.append(line);
 }
 
-function showError(id, message) {
-  const node = el(id);
-  clear(node);
-  if (message) node.append(create("div", message, "error"));
-}
-
 // ---------------------------------------------------------------------------
 // Application state and navigation
 // ---------------------------------------------------------------------------
@@ -116,7 +182,7 @@ const state = {
   selectedWorkspace: null,
   workspaces: [],
   workspaceOverviews: {},
-  activeView: "dashboard",
+  activeView: "home",
   tasks: [],
   taskFilterWorkspace: null,
   selectedTask: null,
@@ -126,6 +192,9 @@ const state = {
   agentStatus: null,
   health: null,
   activeReport: null,
+  activeHealthTaskId: null,
+  approvalModal: null,
+  approvalInFlight: false,
   codingTab: "explorer",
   explorerPath: "",
   explorerParent: null,
@@ -138,30 +207,48 @@ const state = {
   pollTimer: null,
 };
 
-const REAL_VIEWS = new Set(["dashboard", "chat", "tasks", "projects", "coding", "studio"]);
-const VIEW_LABELS = {
-  research: "Research",
-  documents: "Documents",
-  settings: "Settings",
-  github: "GitHub monitoring",
-};
+const ALL_VIEWS = [
+  "home",
+  "skill-health",
+  "health-result",
+  "generic-result",
+  "chat",
+  "settings",
+  "tasks",
+  "projects",
+  "coding",
+  "studio",
+];
+const ADVANCED_VIEWS = new Set(["tasks", "projects", "coding", "studio"]);
+
+function setAdvancedExpanded(expanded) {
+  const nav = el("advancedNav");
+  const toggle = el("advancedToggle");
+  const caret = el("advancedCaret");
+  if (!nav || !toggle || !caret) return;
+  nav.hidden = !expanded;
+  toggle.setAttribute("aria-expanded", String(expanded));
+  caret.textContent = expanded ? "▾" : "▸";
+}
 
 function showView(name) {
+  if (!ALL_VIEWS.includes(name)) name = "home";
   state.activeView = name;
-  for (const view of ["dashboard", "chat", "tasks", "projects", "coding", "studio"]) {
-    el(`view-${view}`).hidden = view !== name;
+  for (const view of ALL_VIEWS) {
+    const node = el(`view-${view}`);
+    if (node) node.hidden = view !== name;
   }
-  el("view-placeholder").hidden = REAL_VIEWS.has(name);
+  if (ADVANCED_VIEWS.has(name)) {
+    setAdvancedExpanded(true);
+  }
   document.querySelectorAll("[data-view]").forEach(button => {
     const active = button.dataset.view === name;
     button.classList.toggle("active", active);
     button.setAttribute("aria-pressed", String(active));
   });
-  if (!REAL_VIEWS.has(name)) {
-    setText("placeholderTitle", VIEW_LABELS[name] || "Coming soon");
-    setText("placeholderText", "This capability is planned for a later Phase 11 batch. No backend action is available in this release.");
-  }
-  if (name === "dashboard") refreshOverview();
+  if (name === "home") loadHomeView();
+  if (name === "skill-health") openSkillHealthView();
+  if (name === "settings") loadSettingsView();
   if (name === "tasks") loadTasks();
   if (name === "projects") loadProjectsView();
   if (name === "coding") loadCodingView();
@@ -169,7 +256,7 @@ function showView(name) {
 
 function updateTopbarContext() {
   const ws = state.selectedWorkspace;
-  setText("topbarContext", ws ? `Local control centre · Workspace: ${ws}` : "Local control centre · No workspace selected");
+  setText("topbarContext", ws ? `Workspace: ${ws}` : "Workspace: —");
 }
 
 function setSelectedWorkspace(workspaceId, {refresh = true} = {}) {
@@ -220,59 +307,36 @@ function renderWorkspaceSelect(workspaces) {
 }
 
 function renderStatusCards() {
-  const health = state.health;
-  setText("systemMetric", health ? (health.status || "unknown") : "Unavailable");
-  setText("systemMeta", health ? (health.mode || "local development") : "/health unavailable");
-
   const agent = state.agentStatus;
-  setText("modelMetric", agent && agent.connected ? "Ready" : "Unavailable");
-  setText("modelMeta", agent && agent.connected ? `${agent.model || "local model"} · ${agent.mode || "local"}` : "Local model is not connected");
-
-  const providers = state.providers;
-  const available = providers.filter(provider => provider.available).length;
-  setText("providerMetric", providers.length ? `${available}/${providers.length}` : "0 configured");
-  setText("providerMeta", providers.length ? "available providers" : "No provider configuration found");
-  setText("approvalMetric", state.pendingApprovals.length);
-
+  const connected = Boolean(agent && agent.connected);
+  const hostedUsed = state.providers.some(
+    p => p.kind !== "llama_cpp" && p.usage_today && p.usage_today.requests > 0
+  );
   const chip = el("modelChip");
   const chatChip = el("chatModelStatus");
-  const chipText = agent && agent.connected ? `${agent.model || "Local model"} · local` : "Local model unavailable";
+  const modelLabel = agent && agent.model ? agent.model : "local model";
+  const chipText = connected
+    ? `Running locally · ${modelLabel}`
+    : "Local model offline · setup";
+  const chipTitle = connected
+    ? (hostedUsed ? "Local model connected; hosted provider also used today." : "Running locally via llama.cpp on loopback.")
+    : "Local model is offline. Start llama.cpp on port 9931 or check Settings.";
   [chip, chatChip].forEach(node => {
+    if (!node) return;
     clear(node);
-    const dot = create("span", "", `status-dot ${agent && agent.connected ? "ok" : "warn"}`.trim());
+    node.title = chipTitle;
+    const dot = create("span", "", `status-dot ${connected ? "ok" : "warn"}`.trim());
     node.append(dot, document.createTextNode(chipText));
   });
 }
 
 function renderRecentTasks() {
-  const target = el("recentTasks");
-  clear(target);
-  state.tasks.slice(0, 10).forEach(task => {
-    const row = create("div", "", "list-row");
-    const button = create("button", `${task.kind} · ${task.status}`, "ghost");
-    button.addEventListener("click", () => {
-      showView("tasks");
-      loadTaskDetails(task.id);
-    });
-    const meta = create("span", task.workspace_id || "default", "meta");
-    row.append(button, meta);
-    target.append(row);
-  });
+  // Legacy Dashboard list removed in Phase 12A; render Home recent work if present.
+  renderHomeRecentWork();
 }
 
 function renderPendingApprovals() {
-  const target = el("pendingApprovals");
-  clear(target);
-  state.pendingApprovals.forEach(item => {
-    const row = create("div", "", "list-row");
-    const button = create("button", item.proposal.summary || item.proposal.id, "ghost");
-    button.addEventListener("click", () => {
-      showView("tasks");
-      loadTaskDetails(item.task.id);
-    });
-    row.append(button, pill(item.proposal.status));
-    target.append(row);
-  });
+  renderHomePendingBanner();
 }
 
 async function safeGet(path, errors) {
@@ -341,7 +405,7 @@ async function refreshOverview() {
     if (workspaces && Array.isArray(workspaces.workspaces)) renderWorkspaceSelect(workspaces.workspaces);
     await refreshTaskList(errors);
     renderStatusCards();
-    showError("dashboardError", errors.length ? errors[0] : "");
+    showError("homeError", errors.length ? errors[0] : "");
   } finally {
     state.refreshInFlight = false;
   }
@@ -350,8 +414,10 @@ async function refreshOverview() {
 function startPolling() {
   if (state.pollTimer || document.hidden) return;
   state.pollTimer = window.setInterval(() => {
-    if (state.activeView === "dashboard" && !document.hidden) refreshOverview();
-  }, 7000);
+    if (state.activeView === "home" && !document.hidden && !state.approvalInFlight) {
+      refreshOverview();
+    }
+  }, 15000);
 }
 
 function syncPolling() {
@@ -550,6 +616,565 @@ async function loadTasks() {
   const errors = [];
   await refreshTaskList(errors);
   showError("tasksError", errors.length ? errors[0] : "");
+}
+
+// ---------------------------------------------------------------------------
+// Phase 12A: Home, Skill Form, Approval Modal, Friendly Result, Add Project
+// ---------------------------------------------------------------------------
+
+function renderHomePendingBanner() {
+  const banner = el("pendingBanner");
+  const text = el("pendingBannerText");
+  if (!banner || !text) return;
+  const count = state.pendingApprovals.filter(
+    item => item.proposal && item.proposal.status === "pending"
+  ).length;
+  if (count === 0) {
+    banner.hidden = true;
+    return;
+  }
+  banner.hidden = false;
+  text.textContent = count === 1
+    ? "1 thing is waiting for your OK."
+    : `${count} things are waiting for your OK.`;
+}
+
+function renderHomeRecentWork() {
+  const container = el("homeRecentWork");
+  if (!container) return;
+  clear(container);
+  const sorted = [...state.tasks]
+    .sort((a, b) => String(b.updated_at || b.created_at || "").localeCompare(String(a.updated_at || a.created_at || "")))
+    .slice(0, 5);
+  if (!sorted.length) {
+    container.append(create("p", "No recent work yet. Pick a skill above to get started.", "meta"));
+    return;
+  }
+  sorted.forEach(task => {
+    const row = create("div", "", "recent-row");
+    const info = friendlyStatusGlyph(task.status);
+    const glyph = create("span", info.glyph, `status-glyph ${info.cls}`);
+    glyph.title = task.status || "";
+    const title = create("span", friendlyTaskTitle(task), "recent-title");
+    const when = create("span", relativeTime(task.updated_at || task.created_at), "meta recent-time");
+    const viewBtn = create("button", "View", "ghost");
+    viewBtn.type = "button";
+    viewBtn.addEventListener("click", () => openRecentWorkItem(task));
+    row.append(glyph, title, when, viewBtn);
+    container.append(row);
+  });
+}
+
+async function openRecentWorkItem(task) {
+  showError("homeError", "");
+  if (task.status === "awaiting_approval") {
+    try {
+      const detail = await getJSON(`/tasks/${encodeURIComponent(task.id)}`);
+      const pending = (detail.proposals || []).find(p => p.status === "pending" || p.status === "approved");
+      if (pending) {
+        openApprovalModal({
+          taskId: task.id,
+          proposalId: pending.id,
+          summary: pending.summary || "",
+          toolName: pending.tool_name || "",
+          workspaceId: task.workspace_id || state.selectedWorkspace,
+          alreadyApproved: pending.status === "approved",
+        });
+        return;
+      }
+    } catch (error) {
+      showError("homeError", error.message);
+      return;
+    }
+  }
+  if (task.status === "completed") {
+    if (task.kind === "project_health") {
+      await openFriendlyHealthResult(task.id);
+      return;
+    }
+    await openGenericResult(task.id);
+    return;
+  }
+  showView("tasks");
+  loadTaskDetails(task.id);
+}
+
+function loadHomeView() {
+  setText("greetingHeading", greetingText());
+  refreshOverview();
+}
+
+function openSkillHealthView(prefillWorkspace = null) {
+  showError("skillHealthError", "");
+  const select = el("skillHealthWorkspace");
+  clear(select);
+  if (!state.workspaces.length) {
+    select.append(create("option", "No configured workspace"));
+    select.disabled = true;
+    el("skillHealthSubmitBtn").disabled = true;
+    showError("skillHealthError", "Add a project first using + Add project in the sidebar.");
+    return;
+  }
+  state.workspaces.forEach(item => {
+    const opt = create("option", item.description ? `${item.id} · ${item.description}` : item.id);
+    opt.value = item.id;
+    select.append(opt);
+  });
+  select.disabled = false;
+  el("skillHealthSubmitBtn").disabled = false;
+  const target = prefillWorkspace || state.selectedWorkspace || state.workspaces[0].id;
+  if (state.workspaces.some(item => item.id === target)) {
+    select.value = target;
+  }
+}
+
+async function submitSkillHealthForm(event) {
+  event.preventDefault();
+  const workspaceId = el("skillHealthWorkspace").value;
+  if (!workspaceId) return;
+  const modelSummary = Boolean(el("skillHealthModelSummary").checked);
+  const btn = el("skillHealthSubmitBtn");
+  btn.disabled = true;
+  showError("skillHealthError", "");
+  try {
+    const created = await postJSON("/tasks", {
+      kind: "project_health",
+      workspace_id: workspaceId,
+      inputs: {model_summary: modelSummary},
+    });
+    if (created.proposal && created.proposal.proposal_id) {
+      openApprovalModal({
+        taskId: created.task_id,
+        proposalId: created.proposal.proposal_id,
+        summary: created.proposal.summary || "",
+        toolName: "report.write",
+        workspaceId,
+        alreadyApproved: false,
+      });
+    } else {
+      await openFriendlyHealthResult(created.task_id);
+    }
+  } catch (error) {
+    showError("skillHealthError", error.message);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+// --- Approval Modal (the Seal / Gate) ---
+
+function deriveApprovalHeading(summary, toolName) {
+  if (toolName === "report.write") {
+    return "AEGIS wants to save a report";
+  }
+  if (typeof summary === "string" && summary.trim()) {
+    const first = summary.split(/[.:\n]/, 1)[0]
+      .replace(/[0-9a-f]{24,}/gi, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (first.length >= 6 && first.length <= 70 && !/\btask\b/i.test(first)) {
+      return first;
+    }
+  }
+  return "AEGIS needs your OK to continue";
+}
+
+function extractReportFilenames(summary) {
+  if (typeof summary !== "string") return [];
+  const matches = summary.match(/health-[0-9]{8}T[0-9]{6}Z\.(?:txt|json)/g);
+  return matches ? [...new Set(matches)] : [];
+}
+
+function openApprovalModal(ctx) {
+  state.approvalModal = ctx;
+  state.approvalInFlight = false;
+  const backdrop = el("approvalModalBackdrop");
+  const meta = el("approvalModalMeta");
+  const bullets = el("approvalModalBullets");
+  const extra = el("approvalModalExtraActions");
+  clear(meta);
+  clear(bullets);
+  clear(extra);
+  extra.hidden = true;
+  showError("approvalModalError", "");
+
+  setText("approvalModalTitle", deriveApprovalHeading(ctx.summary, ctx.toolName));
+
+  const files = extractReportFilenames(ctx.summary);
+  if (files.length) {
+    appendDetail(meta, "File", files.join(", "));
+  } else if (ctx.summary) {
+    appendDetail(meta, "Action", ctx.summary.replace(/\(task [^)]+\)/gi, "").trim());
+  }
+  appendDetail(meta, "Where", "in your AEGIS data folder");
+
+  if (ctx.toolName === "report.write" || !ctx.toolName) {
+    [
+      "This will NOT modify your code",
+      "Nothing will be sent to the internet",
+      "You can delete the report afterwards",
+    ].forEach(line => {
+      const li = create("li");
+      li.append(create("span", "✓", "reassure-check"), document.createTextNode(line));
+      bullets.append(li);
+    });
+  } else {
+    const li = create("li");
+    li.append(create("span", "✓", "reassure-check"), document.createTextNode("Only this approved action will run"));
+    bullets.append(li);
+  }
+
+  const cancelBtn = el("approvalCancelBtn");
+  const contBtn = el("approvalContinueBtn");
+  cancelBtn.disabled = false;
+  contBtn.disabled = false;
+  clear(cancelBtn);
+  cancelBtn.textContent = "Cancel";
+  clear(contBtn);
+  contBtn.textContent = "Continue";
+
+  backdrop.hidden = false;
+  contBtn.focus();
+}
+
+function closeApprovalModal() {
+  el("approvalModalBackdrop").hidden = true;
+  state.approvalModal = null;
+  state.approvalInFlight = false;
+}
+
+function setButtonLoading(btn, label, loading) {
+  clear(btn);
+  if (loading) {
+    btn.append(create("span", "", "spinner"), document.createTextNode(label));
+  } else {
+    btn.textContent = label;
+  }
+}
+
+async function handleApprovalCancel() {
+  if (!state.approvalModal || state.approvalInFlight) return;
+  const ctx = state.approvalModal;
+  state.approvalInFlight = true;
+  const cancelBtn = el("approvalCancelBtn");
+  const contBtn = el("approvalContinueBtn");
+  cancelBtn.disabled = true;
+  contBtn.disabled = true;
+  setButtonLoading(cancelBtn, "Cancelling…", true);
+  try {
+    await postJSON(`/proposals/${encodeURIComponent(ctx.proposalId)}/reject`, {});
+    closeApprovalModal();
+    showView("home");
+  } catch (error) {
+    if (error.status === 409) {
+      closeApprovalModal();
+      showError("homeError", "This action is no longer available.");
+      showView("home");
+    } else {
+      showError("approvalModalError", error.message);
+      cancelBtn.disabled = false;
+      contBtn.disabled = false;
+      setButtonLoading(cancelBtn, "Cancel", false);
+    }
+  } finally {
+    state.approvalInFlight = false;
+  }
+}
+
+async function handleApprovalContinue() {
+  if (!state.approvalModal || state.approvalInFlight) return;
+  const ctx = state.approvalModal;
+  state.approvalInFlight = true;
+  const cancelBtn = el("approvalCancelBtn");
+  const contBtn = el("approvalContinueBtn");
+  const extra = el("approvalModalExtraActions");
+  clear(extra);
+  extra.hidden = true;
+  showError("approvalModalError", "");
+  cancelBtn.disabled = true;
+  contBtn.disabled = true;
+  setButtonLoading(contBtn, "Working…", true);
+
+  let approvedNow = Boolean(ctx.alreadyApproved);
+  try {
+    if (!approvedNow) {
+      await postJSON(`/proposals/${encodeURIComponent(ctx.proposalId)}/approve`, {confirm_destructive: false});
+      approvedNow = true;
+      ctx.alreadyApproved = true;
+    }
+  } catch (error) {
+    state.approvalInFlight = false;
+    setButtonLoading(contBtn, "Continue", false);
+    if (error.status === 409) {
+      showError("approvalModalError", "This action is no longer available.");
+      const retry = create("button", "Try again", "link-btn");
+      retry.type = "button";
+      retry.addEventListener("click", () => {
+        closeApprovalModal();
+        showView("skill-health");
+        openSkillHealthView(ctx.workspaceId);
+      });
+      extra.append(retry);
+      extra.hidden = false;
+    } else {
+      showError("approvalModalError", error.message);
+      cancelBtn.disabled = false;
+      contBtn.disabled = false;
+    }
+    return;
+  }
+
+  try {
+    await postJSON(`/proposals/${encodeURIComponent(ctx.proposalId)}/execute`, {});
+    const taskId = ctx.taskId;
+    const toolName = ctx.toolName;
+    closeApprovalModal();
+    if (toolName === "report.write" || !toolName) {
+      await openFriendlyHealthResult(taskId);
+    } else {
+      await openGenericResult(taskId);
+    }
+    refreshTaskList([]);
+  } catch (error) {
+    state.approvalInFlight = false;
+    setButtonLoading(contBtn, "Continue", false);
+    if (error.status === 409) {
+      showError("approvalModalError", "This action is no longer available.");
+      const retry = create("button", "Try again", "link-btn");
+      retry.type = "button";
+      retry.addEventListener("click", () => {
+        closeApprovalModal();
+        showView("skill-health");
+        openSkillHealthView(ctx.workspaceId);
+      });
+      extra.append(retry);
+      extra.hidden = false;
+    } else {
+      showError("approvalModalError", `Approved, but execution failed: ${error.message}`);
+    }
+    const advBtn = create("button", "View in Advanced → Tasks", "ghost");
+    advBtn.type = "button";
+    advBtn.addEventListener("click", () => {
+      closeApprovalModal();
+      showView("tasks");
+      loadTaskDetails(ctx.taskId);
+    });
+    extra.append(advBtn);
+    extra.hidden = false;
+  }
+}
+
+// --- Friendly Project Health Result View ---
+
+async function openFriendlyHealthResult(taskId) {
+  state.activeHealthTaskId = taskId;
+  state.activeView = "health-result";
+  for (const view of ALL_VIEWS) {
+    const node = el(`view-${view}`);
+    if (node) node.hidden = view !== "health-result";
+  }
+  showError("healthResultError", "");
+  setText("healthVerdictHeading", "Loading report…");
+  setText("healthVerdictSub", "");
+  clear(el("healthBadges"));
+  clear(el("healthFindingsGrid"));
+  el("healthModelNote").hidden = true;
+  el("healthTechDetails").open = false;
+
+  try {
+    const [detail, reportPayload] = await Promise.all([
+      getJSON(`/tasks/${encodeURIComponent(taskId)}`),
+      getJSON(`/tasks/${encodeURIComponent(taskId)}/report`),
+    ]);
+    const report = reportPayload.report || {};
+    const findings = Array.isArray(report.findings) ? report.findings : [];
+    const statuses = findings.map(f => String(f.status || "").toLowerCase());
+    let verdict = "Your project looks healthy.";
+    if (statuses.some(s => s === "missing" || s === "error")) {
+      verdict = "Your project needs attention.";
+    } else if (statuses.some(s => s === "warning")) {
+      verdict = "Your project looks mostly healthy.";
+    }
+    setText("healthVerdictHeading", verdict);
+    const ws = report.workspace_id || (detail.task && detail.task.workspace_id) || "project";
+    const when = relativeTime(report.generated_at || (detail.task && detail.task.updated_at));
+    setText("healthVerdictSub", `Checked ${ws} ${when}. No files were changed.`);
+    state.selectedWorkspace = state.selectedWorkspace || ws;
+
+    const badges = el("healthBadges");
+    badges.append(
+      create("span", reportPayload.verified ? "✓ Verified" : "Hash unrecorded", `pill ${reportPayload.verified ? "ok" : "warn"}`),
+      create("span", report.model_used ? "Used local AI" : "✓ No AI used", `pill ${report.model_used ? "warn" : "ok"}`),
+      create("span", "Tests not executed (detection only)", "pill info"),
+    );
+
+    const modelNote = el("healthModelNote");
+    if (report.model_used && report.model_summary) {
+      modelNote.textContent = report.model_summary;
+      modelNote.hidden = false;
+    } else {
+      modelNote.hidden = true;
+    }
+
+    const grid = el("healthFindingsGrid");
+    findings.forEach(item => {
+      const meta = FRIENDLY_CHECK_META[item.check] || {emoji: "•", label: item.check || "Check"};
+      const card = create("article", "", "finding-card");
+      const head = create("div", "", "finding-card-head");
+      const title = create("div", "", "finding-card-title");
+      title.append(create("span", meta.emoji), document.createTextNode(meta.label));
+      head.append(title, friendlyStatusPill(item.status));
+      card.append(head);
+      card.append(create("p", item.message || "—", "meta"));
+      const details = create("details", "", "check-details");
+      details.append(create("summary", "▾ Inspect evidence & warnings"));
+      details.append(create("pre", JSON.stringify(item.evidence || {}, null, 2)));
+      card.append(details);
+      grid.append(card);
+    });
+
+    const tech = {
+      task_id: taskId,
+      proposals: (detail.proposals || []).map(p => ({id: p.id, tool_name: p.tool_name, status: p.status})),
+      run_receipt: (detail.task && detail.task.result && detail.task.result.run_receipt) || detail.run_receipt || {},
+      events: detail.events || [],
+    };
+    setText("healthTechDetailsBody", JSON.stringify(tech, null, 2));
+  } catch (error) {
+    setText("healthVerdictHeading", "Could not load report.");
+    showError("healthResultError", error.message);
+  }
+}
+
+async function openGenericResult(taskId) {
+  state.activeView = "generic-result";
+  for (const view of ALL_VIEWS) {
+    const node = el(`view-${view}`);
+    if (node) node.hidden = view !== "generic-result";
+  }
+  const body = el("genericResultBody");
+  clear(body);
+  el("genericResultAdvBtn").onclick = () => {
+    showView("tasks");
+    loadTaskDetails(taskId);
+  };
+  try {
+    const detail = await getJSON(`/tasks/${encodeURIComponent(taskId)}`);
+    const task = detail.task || {};
+    setText("genericResultTitle", friendlyTaskTitle(task));
+    setText("genericResultSub", `Finished ${relativeTime(task.updated_at || task.created_at)}.`);
+    const result = task.result || detail.run_receipt || {};
+    if (result && Object.keys(result).length) {
+      body.append(create("pre", JSON.stringify(result, null, 2), "output"));
+    } else {
+      body.append(create("p", "No result payload was recorded for this task.", "muted"));
+    }
+  } catch (error) {
+    showError("genericResultBody", error.message);
+  }
+}
+
+// --- Add Project Modal ---
+
+function openAddProjectModal() {
+  showError("addProjectError", "");
+  el("addProjectForm").reset();
+  el("addProjectIdHint").textContent = "letters, numbers, . _ -";
+  el("addProjectPathHint").textContent = "Absolute path to an existing local folder (no symlinks).";
+  el("addProjectModalBackdrop").hidden = false;
+  el("addProjectId").focus();
+}
+
+function closeAddProjectModal() {
+  el("addProjectModalBackdrop").hidden = true;
+}
+
+async function pickFolderForAddProject() {
+  if (typeof window.showDirectoryPicker === "function") {
+    try {
+      const handle = await window.showDirectoryPicker();
+      if (handle && handle.name && !el("addProjectPath").value.trim()) {
+        el("addProjectPathHint").textContent = `Selected folder "${handle.name}". Browsers hide full local paths for privacy — type or paste the full absolute path.`;
+      }
+      if (handle && handle.name && !el("addProjectId").value.trim()) {
+        const suggested = handle.name.replace(/[^A-Za-z0-9_.-]/g, "-").slice(0, 64);
+        if (suggested) el("addProjectId").value = suggested;
+      }
+    } catch (_err) {
+      // User cancelled picker.
+    }
+  } else {
+    el("addProjectPathHint").textContent = "Folder picker is unavailable in this browser — enter the full absolute path above.";
+  }
+}
+
+async function submitAddProject(event) {
+  event.preventDefault();
+  const id = el("addProjectId").value.trim();
+  const path = el("addProjectPath").value.trim();
+  const description = el("addProjectDesc").value.trim();
+  if (!/^[A-Za-z0-9_.-]{1,64}$/.test(id)) {
+    showError("addProjectError", "Use 1–64 characters: letters, numbers, . _ -");
+    return;
+  }
+  const btn = el("addProjectSubmitBtn");
+  btn.disabled = true;
+  showError("addProjectError", "");
+  try {
+    const created = await postJSON("/workspaces", {id, path, description});
+    closeAddProjectModal();
+    const wsData = await getJSON("/workspaces");
+    if (wsData && Array.isArray(wsData.workspaces)) {
+      renderWorkspaceSelect(wsData.workspaces);
+    }
+    setSelectedWorkspace(created.id, {refresh: true});
+    if (state.activeView === "home") loadHomeView();
+  } catch (error) {
+    if (error.status === 409) {
+      showError("addProjectError", "That name is already taken.");
+    } else {
+      showError("addProjectError", error.message);
+    }
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+// --- Settings Read-Only Stub ---
+
+async function loadSettingsView() {
+  const errors = [];
+  const [agent, providersData, consentsData] = await Promise.all([
+    safeGet("/agent/status", errors),
+    safeGet("/providers", errors),
+    safeGet("/consents", errors),
+  ]);
+  if (agent) state.agentStatus = agent;
+  if (providersData && Array.isArray(providersData.providers)) state.providers = providersData.providers;
+  renderStatusCards();
+
+  setText(
+    "settingsLocalModel",
+    agent && agent.connected ? (agent.model || "Local model") : "Offline"
+  );
+  setText("settingsLocalMode", agent && agent.mode ? agent.mode : "—");
+  setText("settingsProviderCount", String(state.providers.length));
+
+  const consentsEl = el("settingsConsentsList");
+  clear(consentsEl);
+  const consents = consentsData && Array.isArray(consentsData.consents) ? consentsData.consents : [];
+  if (!consents.length) {
+    consentsEl.append(create("p", "None yet", "meta"));
+  } else {
+    consents.forEach(item => {
+      const row = create("div", "", "kv-row");
+      row.append(
+        create("span", `${item.provider_id} · ${item.data_class}`),
+        pill(item.granted ? "ok" : "rejected"),
+      );
+      consentsEl.append(row);
+    });
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1665,10 +2290,64 @@ function init() {
   bindNavigation();
   bindForms();
   el("themeToggle").addEventListener("click", toggleTheme);
+  el("advancedToggle").addEventListener("click", () => {
+    const nav = el("advancedNav");
+    setAdvancedExpanded(nav.hidden);
+  });
   el("workspaceSelect").addEventListener("change", event => {
     setSelectedWorkspace(event.target.value);
   });
-  el("refreshDashboard").addEventListener("click", refreshOverview);
+
+  // Phase 12A Home & Skills
+  el("refreshHomeBtn").addEventListener("click", loadHomeView);
+  el("reviewPendingBtn").addEventListener("click", () => {
+    const first = state.pendingApprovals.find(item => item.proposal && item.proposal.status === "pending");
+    if (!first) return;
+    openApprovalModal({
+      taskId: first.task.id,
+      proposalId: first.proposal.id,
+      summary: first.proposal.summary || "",
+      toolName: first.proposal.tool_name || "",
+      workspaceId: first.task.workspace_id || state.selectedWorkspace,
+      alreadyApproved: false,
+    });
+  });
+  el("skillCardHealth").addEventListener("click", () => showView("skill-health"));
+  el("skillCardExplain").addEventListener("click", () => {
+    showView("coding");
+    switchCodingTab("analysis");
+  });
+  el("skillCardPatch").addEventListener("click", () => {
+    showView("coding");
+    switchCodingTab("patch");
+  });
+  el("skillHealthForm").addEventListener("submit", submitSkillHealthForm);
+  el("skillHealthBackBtn").addEventListener("click", () => showView("home"));
+  el("healthBackHomeBtn").addEventListener("click", () => showView("home"));
+  el("healthCheckAgainBtn").addEventListener("click", () => {
+    showView("skill-health");
+    openSkillHealthView(state.selectedWorkspace);
+  });
+  el("genericResultHomeBtn").addEventListener("click", () => showView("home"));
+  el("refreshSettingsBtn").addEventListener("click", loadSettingsView);
+
+  // Approval Modal
+  el("approvalCancelBtn").addEventListener("click", handleApprovalCancel);
+  el("approvalContinueBtn").addEventListener("click", handleApprovalContinue);
+
+  // Add Project Modal
+  el("openAddProjectBtn").addEventListener("click", openAddProjectModal);
+  el("addProjectCloseBtn").addEventListener("click", closeAddProjectModal);
+  el("addProjectCancelBtn").addEventListener("click", closeAddProjectModal);
+  el("pickFolderBtn").addEventListener("click", pickFolderForAddProject);
+  el("addProjectId").addEventListener("input", () => {
+    const val = el("addProjectId").value.trim();
+    const ok = !val || /^[A-Za-z0-9_.-]{1,64}$/.test(val);
+    setText("addProjectIdHint", ok ? "letters, numbers, . _ -" : "Invalid: use 1–64 letters, numbers, . _ -");
+  });
+  el("addProjectForm").addEventListener("submit", submitAddProject);
+
+  // Advanced Phase 11B controls
   el("refreshTasks").addEventListener("click", () => {
     state.taskFilterWorkspace = null;
     loadTasks();
@@ -1742,6 +2421,13 @@ function init() {
     }
   });
   clearChat();
+  setText("greetingHeading", greetingText());
+  document.addEventListener("keydown", event => {
+    if (event.key === "Escape") {
+      if (!el("addProjectModalBackdrop").hidden) closeAddProjectModal();
+      else if (!el("approvalModalBackdrop").hidden && !state.approvalInFlight) closeApprovalModal();
+    }
+  });
   document.addEventListener("visibilitychange", syncPolling);
   refreshOverview();
   startPolling();

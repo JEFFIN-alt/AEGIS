@@ -34,7 +34,7 @@ from .tasks.store import TaskStore
 from .tool_specs import StrictModel, ToolSpec
 from .registry import ToolRegistry
 from .tasks.engine import TaskConflictError, TaskEngine
-from .workspaces import list_workspaces, resolve_workspace
+from .workspaces import add_workspace, list_workspaces, resolve_workspace
 from .research_store import resolve_workspace_id
 from .workflows.project_health import (
     REPORT_WRITE_SPEC,
@@ -647,6 +647,25 @@ def execute_research_proposal(proposal_id: str):
 @app.get("/workspaces", dependencies=LOCAL_ONLY)
 def api_list_workspaces():
     return {"workspaces": list_workspaces()}
+
+
+class WorkspaceCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(min_length=1, max_length=64)
+    path: str = Field(min_length=1, max_length=500)
+    description: str = Field(default="", max_length=200)
+
+
+@app.post("/workspaces", dependencies=LOCAL_ONLY)
+def api_create_workspace(request: WorkspaceCreateRequest):
+    try:
+        return add_workspace(request.id, request.path, request.description)
+    except FileExistsError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(500, "Could not update workspace configuration") from exc
 
 
 @app.get("/workspaces/{workspace_id}/overview", dependencies=LOCAL_ONLY)

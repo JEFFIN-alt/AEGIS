@@ -66,9 +66,13 @@ The current API is proposal/approval/execute driven for external fetches and
 all writes. Task and step state, durable intents, recovery, audit events and
 run receipts are persisted in the canonical application-data task store. The
 Swagger/OpenAPI surface is the supported integration surface; the bundled web
-UI now includes the Phase 11A unified shell with working Dashboard, Chat, and
-Tasks & Approvals screens. Projects, Coding, Research, Documents, Settings,
-and GitHub are visible as clearly labelled later Phase 11 placeholders.
+UI now provides the Phase 12A human-friendly shell: Home with skill cards
+(`Check my project`, `Explain a file`, `Propose a fix`, plus coming-soon
+placeholders), an Approval modal that chains separate `approve` and `execute`
+requests, an Add project flow (`POST /workspaces`), and a friendly Project
+Health result viewer. Settings is a read-only stub in Phase 12A. The Phase 11B
+Advanced views (`Tasks & Approvals`, `Projects`, `Coding`, and `Legacy Studio`)
+remain available under the collapsible `Advanced` section in the sidebar.
 
 ### Phase 10D hardening status
 

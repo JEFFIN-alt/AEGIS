@@ -91,6 +91,16 @@ Workspace APIs accept `workspace_id`, not raw paths. Resolved paths must:
 - preserve root boundaries across Windows and POSIX paths;
 - reject non-regular/unsupported files where required.
 
+`POST /workspaces` (Phase 12A) is `LOCAL_ONLY`, rejects extra fields, validates
+the workspace ID (`^[A-Za-z0-9_.-]{1,64}$`, excluding `default`), rejects
+missing/relative/symlinked/reparse paths and duplicate IDs (`409`), and updates
+`workspaces.toml` atomically while preserving existing entries. The Phase 12A
+Approval modal chains separate `POST /proposals/{id}/approve` and
+`POST /proposals/{id}/execute` requests client-side — no combined endpoint or
+inline approval exists. Settings is a read-only stub in Phase 12A, and all
+Phase 11B Advanced views (`Tasks & Approvals`, `Projects`, `Coding`, and
+`Legacy Studio`) remain under the collapsible `Advanced` sidebar section.
+
 Workspace export is a separate approved action.
 
 ### Canonical app-data stores (Phase 10D.2)

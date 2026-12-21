@@ -317,6 +317,7 @@ class TestPhase10D1SecurityRoutes(unittest.TestCase):
             ("POST", "/proposals/{proposal_id}/execute_research"),
             ("POST", "/proposals/{proposal_id}/execute"),
             ("POST", "/consents"),
+            ("POST", "/workspaces"),
             ("POST", "/tasks"),
             ("POST", "/tasks/{task_id}/cancel"),
         }

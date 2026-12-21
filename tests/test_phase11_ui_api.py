@@ -41,11 +41,11 @@ class TestPhase11UIApi(unittest.TestCase):
         status, raw = request("/")
         self.assertEqual(status, 200)
         html = raw.decode("utf-8")
-        for label in ("Dashboard", "Chat", "Tasks &amp; Approvals", "Legacy Studio"):
+        for label in ("Home", "Chat", "Settings", "Advanced", "Tasks &amp; Approvals", "Legacy Studio"):
             self.assertIn(label, html)
         self.assertNotIn("create document", html.casefold())
         self.assertNotIn("/studio/create", html)
-        for label in ("Projects", "Coding", "Research", "Documents", "Settings", "GitHub"):
+        for label in ("Projects", "Coding", "Check my project", "Explain a file", "Propose a fix"):
             self.assertIn(label, html)
 
     def test_ui_script_uses_safe_dom_and_no_blocked_routes(self):
