@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import codecs
 import hashlib
 import json
 import os
 import re
-import tomllib
+import stat
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -26,7 +27,10 @@ PROJECT_HEALTH_REPORTS: dict[str, tuple[str, str]] = {}
 MAX_FILES = 2000
 MAX_DEPTH = 10
 MAX_READ_BYTES = 65536
+MAX_SECRET_SCAN_BYTES = 1024 * 1024
+SECRET_SCAN_OVERLAP_BYTES = 512
 MAX_TEXT_FILES = 800
+MAX_SECRET_MATCHES = 200
 MAX_REPORT_BYTES = 200 * 1024
 LARGE_FILE_BYTES = 5 * 1024 * 1024
 
@@ -34,18 +38,124 @@ SKIP_DIRS = {
     ".git", ".venv", "venv", "node_modules", "dist", "build",
     "__pycache__", ".pytest_cache", ".mypy_cache", ".idea", ".vscode",
 }
+# Excluded from content reads to avoid reading raw credential stores.
+# Presence is reported via excluded_sensitive_files (names only, no content).
+# Template files (.env.example, .env.sample, .env.template) remain scanned.
 DENY_NAMES = re.compile(
-    r"(^\.env$|\.pem$|\.key$|^id_rsa|^credentials|^secrets$|\.sqlite$|\.db$)",
+    r"(^\.env(?:\.(?!example$|sample$|template$).+)?$"
+    r"|\.pem$|\.key$|\.p12$|\.pfx$"
+    r"|^id_(?:rsa|ed25519|ecdsa|dsa)(?:\.|$)"
+    r"|^credentials(?:\.(?:json|ya?ml|toml|env|ini|cfg|conf|xml|txt|properties|b64|asc)|$)"
+    r"|^secrets(?:\.(?:json|ya?ml|toml|env|ini|cfg|txt))?$"
+    r"|\.sqlite3?$|\.db$)",
     re.I,
 )
 
 SECRET_PATTERNS = (
-    ("SK_PREFIX", re.compile(r"sk-", re.I)),
-    ("GITHUB_PAT", re.compile(r"ghp_", re.I)),
-    ("GOOGLE_API", re.compile(r"AIza")),
-    ("PRIVATE_KEY", re.compile(r"-----BEGIN.*PRIVATE KEY-----", re.I)),
-    ("PASSWORD_ASSIGNMENT", re.compile(r"password\s*=", re.I)),
-    ("TOKEN_ASSIGNMENT", re.compile(r"token\s*=", re.I)),
+    ("SK_PREFIX", re.compile(r"\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{20,}\b")),
+    ("GITHUB_PAT", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,})\b")),
+    ("GOOGLE_API", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
+    ("PRIVATE_KEY", re.compile(r"-----BEGIN(?: (?:RSA|EC|DSA|OPENSSH|ENCRYPTED|PGP))? PRIVATE KEY-----")),
+    (
+        "PASSWORD_ASSIGNMENT",
+        re.compile(
+            r"\b(?:\w*[_-])?(?:password|passwd|pwd)\s*[:=]\s*"
+            r"(['\"])([^'\"\r\n]{8,})\1",
+            re.I,
+        ),
+    ),
+    (
+        "TOKEN_ASSIGNMENT",
+        re.compile(
+            r"\b(?:\w*[_-])?(?:token|api_?key|secret_?key|access_?token)\s*[:=]\s*"
+            r"(['\"])([^'\"\r\n]{8,})\1",
+            re.I,
+        ),
+    ),
+    (
+        "PASSWORD_ASSIGNMENT",
+        re.compile(
+            r"^(?:\s*export\s+)?\s*(?:\w*[_-])?(?:password|passwd|pwd)\s*=\s*"
+            r"([^\s'\"()\[\]{},;.$<>]{8,})(?:\s+#.*|\s*)$",
+            re.I,
+        ),
+    ),
+    (
+        "TOKEN_ASSIGNMENT",
+        re.compile(
+            r"^(?:\s*export\s+)?\s*(?:\w*[_-])?(?:token|api_?key|secret_?key|access_?token)\s*=\s*"
+            r"([^\s'\"()\[\]{},;.$<>]{8,})(?:\s+#.*|\s*)$",
+            re.I,
+        ),
+    ),
+)
+
+HEURISTIC_SECRET_PATTERNS = (
+    ("GITHUB_PAT", re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{12,29}\b")),
+    ("SK_PREFIX", re.compile(r"\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{12,19}\b")),
+)
+
+_HIGH_CONFIDENCE_PREFIX_IDS = frozenset({"SK_PREFIX", "GITHUB_PAT", "GOOGLE_API", "PRIVATE_KEY"})
+_RE_COMPILE_ARG_RE = re.compile(r"\bre\.compile\s*\(\s*[rbufRBUF]*(['\"])((?:\\.|(?!\1).)*)\1")
+_PLACEHOLDER_VALUE_RE = re.compile(
+    r"^(?:"
+    r"\s*|"
+    r"<[^<>]+>|"
+    r"\{\{[^}]+\}\}|"
+    r"\$\{[^}]+\}|"
+    r"\$[A-Z_][A-Z0-9_]*|"
+    r"%[A-Z_][A-Z0-9_]*%|"
+    r"(?:your|my)[-_ ](?:password|passwd|pwd|token|api[-_ ]?key|secret(?:[-_ ]?key)?)(?:[-_ ]?here)?|"
+    r"(?:sample|example|placeholder|changeme|change[-_ ]?me|replace[-_ ]?me|"
+    r"todo|tbd|dummy|none|null|redacted|masked|unset|empty|not[-_ ]?set)"
+    r"(?:[-_ ](?:value|here|password|token|secret|key))?"
+    r")$",
+    re.I,
+)
+_REPEATED_CHAR_RE = re.compile(r"^(.)\1{5,}$")
+
+from ._ci_deps import (
+    GITHUB_PERMISSION_SCOPES,
+    GITHUB_PERMISSION_VALUES,
+    _ALT_PKG_INSTALL_RE,
+    _ENV_PREFIX_RE,
+    _EXEC_CMD_PREFIX_RE,
+    _IGNORED_SHELL_PREFIXES,
+    _LEADING_ENV_RE,
+    _PIP_BOOTSTRAP_PACKAGES,
+    _PIP_INSTALL_RE,
+    _PIP_OPTIONS_WITH_ARG,
+    _REQ_SPEC_SPLIT_RE,
+    _SHELL_C_WRAPPER_RE,
+    _SUDO_PREFIX_RE,
+    _UNANALYZABLE_INSTALL_RE,
+    _UNSUPPORTED_LOCKFILES,
+    _UNSUPPORTED_MANIFESTS,
+    _classify_permissions,
+    _classify_requirement,
+    _collect_ci_install_analysis as _collect_ci_install_analysis_impl,
+    _is_disabled_condition,
+    _normalize_req_path,
+    _parse_requirements_text,
+    _split_shell_commands,
+    _tokenize_shell_args,
+    _unwrap_shell_segment,
+    analyze_ci as _analyze_ci,
+    analyze_dependencies as _analyze_dependencies,
+)
+from ._yaml_subset import (
+    _MAX_YAML_DEPTH,
+    _YAML_ALIAS_RE,
+    _YAML_GLOB_RE,
+    _YAML_KEY_VALUE_RE,
+    _is_block_scalar_indicator,
+    _parse_safe_workflow_yaml,
+    _parse_yaml_flow_mapping,
+    _parse_yaml_flow_sequence,
+    _parse_yaml_scalar,
+    _split_yaml_flow,
+    _strip_yaml_comment,
+    _unquote_yaml_key,
 )
 
 
@@ -76,18 +186,44 @@ def _display_relative(root: Path, path: Path) -> str:
 
 def _is_link_or_junction(path: Path) -> bool:
     try:
-        is_junction = getattr(path, "is_junction", lambda: False)()
+        if hasattr(path, "is_junction"):
+            is_junction = path.is_junction()
+        elif os.name == "nt":
+            # Python 3.11 Windows fallback: check NTFS reparse-point attribute.
+            attrs = getattr(os.lstat(path), "st_file_attributes", 0)
+            reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+            is_junction = bool(attrs & reparse_flag)
+        else:
+            is_junction = False
     except OSError:
         is_junction = True
-    return path.is_symlink() or is_junction
+    try:
+        is_symlink = path.is_symlink()
+    except OSError:
+        is_symlink = True
+    return is_symlink or is_junction
 
 
 def safe_walk(root: Path) -> tuple[list[Path], list[dict[str, Any]]]:
-    """Bounded, deterministic, link-safe file inventory for all PHR scans."""
+    """Bounded, deterministic, link-aware file inventory for all PHR scans.
+
+    Note: path checks followed by later opens are not race-free against
+    concurrent local filesystem mutation (especially on Windows without
+    dir_fd/openat). _bounded_read() re-checks regular-file mode via fstat.
+    """
     root = root.resolve(strict=True)
     files: list[Path] = []
     warnings: list[dict[str, Any]] = []
-    for current, dirs, names in os.walk(root, followlinks=False):
+
+    def _on_walk_error(exc: OSError) -> None:
+        raw_path = Path(exc.filename) if getattr(exc, "filename", None) else root
+        warnings.append({
+            "path": _display_relative(root, raw_path),
+            "reason": "walk_error",
+            "error": type(exc).__name__,
+        })
+
+    for current, dirs, names in os.walk(root, followlinks=False, onerror=_on_walk_error):
         current_path = Path(current)
         try:
             depth = len(current_path.relative_to(root).parts)
@@ -96,17 +232,16 @@ def safe_walk(root: Path) -> tuple[list[Path], list[dict[str, Any]]]:
             continue
         dirs.sort()
         names.sort()
-        if depth >= MAX_DEPTH:
-            dirs[:] = []
-            if names:
-                warnings.append({
-                    "path": _display_relative(root, current_path),
-                    "reason": "depth_cap",
-                })
         retained_dirs = []
         for directory in dirs:
             path = current_path / directory
-            if directory in SKIP_DIRS or DENY_NAMES.search(directory):
+            if directory in SKIP_DIRS:
+                continue
+            if DENY_NAMES.search(directory):
+                warnings.append({
+                    "path": _display_relative(root, path),
+                    "reason": "deny_listed_sensitive",
+                })
                 continue
             try:
                 resolved = path.resolve(strict=False)
@@ -123,10 +258,22 @@ def safe_walk(root: Path) -> tuple[list[Path], list[dict[str, Any]]]:
                 })
                 continue
             retained_dirs.append(directory)
-        dirs[:] = retained_dirs
+        if depth >= MAX_DEPTH:
+            if retained_dirs:
+                warnings.append({
+                    "path": _display_relative(root, current_path),
+                    "reason": "depth_cap",
+                })
+            dirs[:] = []
+        else:
+            dirs[:] = retained_dirs
         for name in names:
             path = current_path / name
             if DENY_NAMES.search(name):
+                warnings.append({
+                    "path": _display_relative(root, path),
+                    "reason": "deny_listed_sensitive",
+                })
                 continue
             try:
                 resolved = path.resolve(strict=False)
@@ -142,29 +289,58 @@ def safe_walk(root: Path) -> tuple[list[Path], list[dict[str, Any]]]:
                     "reason": "resolve_failed",
                 })
                 continue
-            if len(files) >= MAX_FILES:
-                warnings.append({
-                    "path": _display_relative(root, path),
-                    "reason": "file_cap",
-                })
-                return files, warnings
             if path.is_file():
+                if len(files) >= MAX_FILES:
+                    warnings.append({
+                        "path": _display_relative(root, path),
+                        "reason": "file_cap",
+                    })
+                    return files, warnings
                 files.append(path)
     return files, warnings
 
 
-def _bounded_read(path: Path) -> bytes:
-    with path.open("rb") as stream:
-        return stream.read(MAX_READ_BYTES + 1)[:MAX_READ_BYTES]
+def _open_regular_file(path: Path):
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(path), flags)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError("Not a regular file")
+        return os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
 
 
-def _root_files(root: Path) -> tuple[list[Path], list[dict[str, Any]]]:
-    files, warnings = safe_walk(root)
-    return [path for path in files if path.parent.resolve() == root.resolve()], warnings
+def _bounded_read(path: Path, limit: int = MAX_READ_BYTES) -> bytes:
+    with _open_regular_file(path) as stream:
+        return stream.read(limit + 1)[:limit]
 
 
-def scan_structure(root: Path) -> dict:
-    inventory, walk_warnings = safe_walk(root)
+def _get_snapshot(
+    root: Path,
+    snapshot: tuple[list[Path], list[dict[str, Any]]] | None = None,
+) -> tuple[list[Path], list[dict[str, Any]]]:
+    if snapshot is not None:
+        return snapshot
+    return safe_walk(root)
+
+
+def _root_files(
+    root: Path,
+    snapshot: tuple[list[Path], list[dict[str, Any]]] | None = None,
+) -> tuple[list[Path], list[dict[str, Any]]]:
+    files, warnings = _get_snapshot(root, snapshot)
+    root_resolved = root.resolve()
+    return [path for path in files if path.parent.resolve() == root_resolved], warnings
+
+
+def scan_structure(
+    root: Path,
+    _snapshot: tuple[list[Path], list[dict[str, Any]]] | None = None,
+) -> dict:
+    inventory, walk_warnings = _get_snapshot(root, _snapshot)
     files = {_relative(root, p) for p in inventory}
     root_resolved = root.resolve(strict=True)
     safe_src = (root / "src").resolve(strict=False)
@@ -206,8 +382,11 @@ def scan_structure(root: Path) -> dict:
     )
 
 
-def scan_docs(root: Path) -> dict:
-    root_files, walk_warnings = _root_files(root)
+def scan_docs(
+    root: Path,
+    _snapshot: tuple[list[Path], list[dict[str, Any]]] | None = None,
+) -> dict:
+    root_files, walk_warnings = _root_files(root, _snapshot)
     readmes = sorted(p for p in root_files if p.name.lower().startswith("readme"))
     if not readmes:
         return finding(
@@ -232,8 +411,11 @@ def scan_docs(root: Path) -> dict:
     return finding("docs", status, evidence, "README sanity check")
 
 
-def scan_license(root: Path) -> dict:
-    root_files, walk_warnings = _root_files(root)
+def scan_license(
+    root: Path,
+    _snapshot: tuple[list[Path], list[dict[str, Any]]] | None = None,
+) -> dict:
+    root_files, walk_warnings = _root_files(root, _snapshot)
     candidates = sorted(p for p in root_files if p.name.lower().startswith("license"))
     if not candidates:
         return finding(
@@ -275,75 +457,51 @@ def scan_license(root: Path) -> dict:
     )
 
 
-def scan_dependencies(root: Path) -> dict:
-    root_files, walk_warnings = _root_files(root)
-    manifests = sorted(
-        p for p in root_files
-        if p.name.startswith("requirements") and p.suffix.lower() == ".txt"
-    )
-    manifests.extend(
-        p for p in root_files if p.name in {"pyproject.toml", "package.json"}
-    )
-    count = 0
-    unpinned = []
-    for path in manifests:
-        try:
-            data = _bounded_read(path).decode("utf-8", errors="replace")
-        except OSError:
-            continue
-        if path.name.startswith("requirements"):
-            lines = [line.strip() for line in data.splitlines() if line.strip() and not line.startswith("#")]
-            count += len(lines)
-            unpinned.extend(path.name + ":" + line for line in lines if ">" in line)
-        elif path.name == "package.json":
-            try:
-                parsed = json.loads(data)
-                count += len(parsed.get("dependencies", {})) + len(parsed.get("devDependencies", {}))
-            except json.JSONDecodeError:
-                pass
-        else:
-            count += len([line for line in data.splitlines() if line.strip()])
-    evidence = {
-        "manifests": [p.name for p in manifests],
-        "count": count,
-        "advisory_unpinned": unpinned[:20],
-        "walk_warnings": walk_warnings[:50],
-    }
-    return finding(
-        "dependencies",
-        "warning" if unpinned else ("ok" if manifests else "missing"),
-        evidence,
-        "Dependency manifests detected; advisory pins only",
+def _collect_ci_install_analysis(
+    root: Path,
+    inventory: list[Path],
+) -> dict[str, Any]:
+    return _collect_ci_install_analysis_impl(
+        root,
+        inventory,
+        read_bytes=_bounded_read,
     )
 
 
-def scan_ci(root: Path) -> dict:
-    inventory, walk_warnings = safe_walk(root)
-    root_resolved = root.resolve(strict=True)
-    workflows = sorted(
-        p for p in inventory
-        if ".github" in p.relative_to(root_resolved).parts
-        and p.relative_to(root_resolved).parts[:2] == (".github", "workflows")
-        and p.suffix.lower() in {".yml", ".yaml"}
+def scan_dependencies(
+    root: Path,
+    _snapshot: tuple[list[Path], list[dict[str, Any]]] | None = None,
+) -> dict:
+    inventory, walk_warnings = _get_snapshot(root, _snapshot)
+    return _analyze_dependencies(
+        root,
+        inventory,
+        walk_warnings,
+        read_bytes=_bounded_read,
+        finding_fn=finding,
     )
-    checked = []
-    missing_permissions = []
-    for path in workflows:
-        data = _bounded_read(path).decode("utf-8", errors="replace")
-        checked.append(path.name)
-        if "permissions:" not in data:
-            missing_permissions.append(path.name)
-    evidence = {
-        "workflows": checked,
-        "missing_permissions": missing_permissions,
-        "walk_warnings": walk_warnings[:50],
-    }
-    status = "ok" if workflows and not missing_permissions else ("warning" if workflows else "missing")
-    return finding("ci", status, evidence, "CI workflow presence and permissions check")
 
 
-def scan_tests(root: Path) -> dict:
-    inventory, walk_warnings = safe_walk(root)
+def scan_ci(
+    root: Path,
+    _snapshot: tuple[list[Path], list[dict[str, Any]]] | None = None,
+) -> dict:
+    inventory, walk_warnings = _get_snapshot(root, _snapshot)
+    return _analyze_ci(
+        root,
+        inventory,
+        walk_warnings,
+        read_bytes=_bounded_read,
+        relative_path=_relative,
+        finding_fn=finding,
+    )
+
+
+def scan_tests(
+    root: Path,
+    _snapshot: tuple[list[Path], list[dict[str, Any]]] | None = None,
+) -> dict:
+    inventory, walk_warnings = _get_snapshot(root, _snapshot)
     detected = []
     for path in inventory:
         if path.name.startswith("test_") or path.name.endswith("_test.py"):
@@ -364,8 +522,11 @@ def scan_tests(root: Path) -> dict:
     )
 
 
-def scan_large_files(root: Path) -> dict:
-    inventory, walk_warnings = safe_walk(root)
+def scan_large_files(
+    root: Path,
+    _snapshot: tuple[list[Path], list[dict[str, Any]]] | None = None,
+) -> dict:
+    inventory, walk_warnings = _get_snapshot(root, _snapshot)
     items = []
     for path in inventory:
         try:
@@ -383,45 +544,260 @@ def scan_large_files(root: Path) -> dict:
     return finding("large_files", "warning" if items else "ok", evidence, "Files larger than 5MB")
 
 
-def scan_secrets(root: Path) -> dict:
-    files, walk_warnings = safe_walk(root)
-    matches = []
+def _is_test_or_fixture_path(rel_path: str) -> bool:
+    parts = [part.lower() for part in rel_path.split("/")]
+    if any(part in {"tests", "test", "fixtures"} for part in parts[:-1]):
+        return True
+    # Only treat test_*.py / *_test.py as test files when located directly at repo
+    # root (no production package prefix such as src/ or aegis/).
+    if len(parts) == 1:
+        name = parts[0]
+        return name.startswith("test_") or name.endswith("_test.py")
+    return False
+
+
+def _is_placeholder_value(value: str) -> bool:
+    stripped = value.strip()
+    if _PLACEHOLDER_VALUE_RE.match(stripped):
+        return True
+    if _REPEATED_CHAR_RE.match(stripped):
+        return True
+    return False
+
+
+def _classify_assignment_confidence(value: str, in_test: bool) -> str | None:
+    if _is_placeholder_value(value):
+        return None
+    if in_test:
+        return "heuristic"
+    has_lower = any(c.islower() for c in value)
+    has_upper = any(c.isupper() for c in value)
+    has_digit = any(c.isdigit() for c in value)
+    has_symbol = any(not c.isalnum() for c in value)
+    classes = sum((has_lower, has_upper, has_digit, has_symbol))
+    if len(value) >= 16 and classes >= 3:
+        return "high_confidence"
+    return "heuristic"
+
+
+def _regex_literal_spans(line: str) -> list[tuple[int, int]]:
+    """Return exact spans of literal regex strings passed directly to re.compile()."""
+    return [(match.start(2), match.end(2)) for match in _RE_COMPILE_ARG_RE.finditer(line)]
+
+
+def _span_within_any(start: int, end: int, spans: list[tuple[int, int]]) -> bool:
+    return any(s <= start and end <= e for s, e in spans)
+
+
+def _spans_overlap(start: int, end: int, spans: list[tuple[int, int]]) -> bool:
+    return any(start < e and s < end for s, e in spans)
+
+
+def _iter_text_chunks(path: Path, rel: str, scan_warnings: list[dict[str, Any]]):
+    """Yield (line_offset, text) chunks bounded by MAX_SECRET_SCAN_BYTES with overlap."""
+    try:
+        stream = _open_regular_file(path)
+    except OSError as exc:
+        scan_warnings.append({"path": rel, "reason": "open_failed", "error": type(exc).__name__})
+        return
+    with stream:
+        first_chunk = stream.read(min(MAX_READ_BYTES, MAX_SECRET_SCAN_BYTES))
+        if not first_chunk:
+            return
+        if first_chunk.startswith((b"\xff\xfe", b"\xfe\xff")):
+            # UTF-16 BOM file: read boundedly up to MAX_SECRET_SCAN_BYTES.
+            rest = stream.read(MAX_SECRET_SCAN_BYTES - len(first_chunk) + 1)
+            if len(first_chunk) + len(rest) > MAX_SECRET_SCAN_BYTES:
+                scan_warnings.append({"path": rel, "reason": "size_cap"})
+                rest = rest[:MAX_SECRET_SCAN_BYTES - len(first_chunk)]
+            try:
+                yield 0, (first_chunk + rest).decode("utf-16")
+            except UnicodeDecodeError:
+                scan_warnings.append({"path": rel, "reason": "decode_failed"})
+            return
+        if b"\x00" in first_chunk[:4096]:
+            return
+
+        total_read = len(first_chunk)
+        chunk = first_chunk
+        line_offset = 0
+        carry = b""
+        while True:
+            data = carry + chunk
+            if total_read >= MAX_SECRET_SCAN_BYTES:
+                has_more = bool(stream.read(1))
+                next_chunk = b""
+                if has_more:
+                    scan_warnings.append({"path": rel, "reason": "size_cap"})
+                is_final = not has_more
+            else:
+                next_chunk = stream.read(min(MAX_READ_BYTES, MAX_SECRET_SCAN_BYTES - total_read))
+                is_final = not next_chunk
+            decoder = codecs.getincrementaldecoder("utf-8")(errors="strict")
+            try:
+                text = decoder.decode(data, final=is_final)
+            except UnicodeDecodeError:
+                scan_warnings.append({"path": rel, "reason": "decode_failed"})
+                return
+            trailing = decoder.getstate()[0] if not is_final else b""
+            yield line_offset, text
+            if not next_chunk:
+                return
+            decodable_len = len(data) - len(trailing)
+            overlap_len = min(SECRET_SCAN_OVERLAP_BYTES, decodable_len)
+            # Avoid splitting a UTF-8 continuation sequence at overlap start,
+            # while always retaining any undecoded trailing UTF-8 bytes.
+            start = decodable_len - overlap_len
+            while start > 0 and (data[start] & 0xC0) == 0x80:
+                start -= 1
+            carry = data[start:]
+            line_offset += data[:start].count(b"\n")
+            chunk = next_chunk
+            total_read += len(next_chunk)
+
+
+def scan_secrets(
+    root: Path,
+    _snapshot: tuple[list[Path], list[dict[str, Any]]] | None = None,
+) -> dict:
+    files, walk_warnings = _get_snapshot(root, _snapshot)
+    high_confidence_map: dict[tuple[str, int, str], tuple[dict[str, Any], bool]] = {}
+    heuristic_map: dict[tuple[str, int, str], tuple[dict[str, Any], bool]] = {}
+    scan_warnings: list[dict[str, Any]] = []
+    excluded_sensitive = sorted({
+        w["path"] for w in walk_warnings if w.get("reason") == "deny_listed_sensitive"
+    })
     text_files = 0
+    truncated = False
+    hc_cap_warned = False
+    heur_cap_warned = False
+
+    def record(rel: str, line_no: int, pattern_id: str, confidence: str, in_test: bool) -> None:
+        nonlocal truncated, hc_cap_warned, heur_cap_warned
+        key = (rel, line_no, pattern_id)
+        if key in high_confidence_map:
+            return
+        entry = {"path": rel, "line": line_no, "pattern_id": pattern_id}
+        if confidence == "high_confidence":
+            if len(high_confidence_map) >= MAX_SECRET_MATCHES:
+                truncated = True
+                if not hc_cap_warned:
+                    hc_cap_warned = True
+                    scan_warnings.append({"path": rel, "reason": "high_confidence_match_cap"})
+                return
+            if key in heuristic_map:
+                _old_entry, old_in_test = heuristic_map.pop(key)
+                high_confidence_map[key] = (entry, old_in_test)
+                return
+            high_confidence_map[key] = (entry, in_test)
+        else:
+            if key in heuristic_map:
+                return
+            if len(heuristic_map) >= MAX_SECRET_MATCHES:
+                truncated = True
+                if not heur_cap_warned:
+                    heur_cap_warned = True
+                    scan_warnings.append({"path": rel, "reason": "heuristic_match_cap"})
+                return
+            heuristic_map[key] = (entry, in_test)
+
     for path in files:
-        rel = _relative(root, path)
-        try:
-            size = path.stat().st_size
-            if size > MAX_READ_BYTES:
-                continue
-        except OSError:
-            continue
-        if text_files >= MAX_TEXT_FILES:
+        if len(high_confidence_map) >= MAX_SECRET_MATCHES and len(heuristic_map) >= MAX_SECRET_MATCHES:
+            truncated = True
             break
-        try:
-            data = _bounded_read(path)
-            text = data.decode("utf-8")
-        except (OSError, UnicodeDecodeError):
-            continue
-        text_files += 1
-        for pattern_id, regex in SECRET_PATTERNS:
-            for match in regex.finditer(text):
-                line = text.count("\n", 0, match.start()) + 1
-                matches.append({"path": rel, "line": line, "pattern_id": pattern_id})
-                if len(matches) >= 200:
-                    break
-            if len(matches) >= 200:
-                break
+        rel = _relative(root, path)
+        in_test = _is_test_or_fixture_path(rel)
+        if text_files >= MAX_TEXT_FILES:
+            truncated = True
+            scan_warnings.append({"path": rel, "reason": "text_file_cap"})
+            break
+        scanned_any = False
+        for line_offset, text in _iter_text_chunks(path, rel, scan_warnings):
+            scanned_any = True
+            for local_line, line in enumerate(text.splitlines(), 1):
+                line_no = line_offset + local_line
+                regex_spans = _regex_literal_spans(line)
+                high_conf_spans: list[tuple[int, int]] = []
+                for pattern_id, regex in SECRET_PATTERNS:
+                    if pattern_id not in _HIGH_CONFIDENCE_PREFIX_IDS:
+                        continue
+                    for match in regex.finditer(line):
+                        if regex_spans and _span_within_any(match.start(), match.end(), regex_spans):
+                            continue
+                        high_conf_spans.append((match.start(), match.end()))
+                        confidence = "heuristic" if in_test else "high_confidence"
+                        record(rel, line_no, pattern_id, confidence, in_test)
+                for pattern_id, regex in HEURISTIC_SECRET_PATTERNS:
+                    for match in regex.finditer(line):
+                        if regex_spans and _span_within_any(match.start(), match.end(), regex_spans):
+                            continue
+                        if _spans_overlap(match.start(), match.end(), high_conf_spans):
+                            continue
+                        record(rel, line_no, pattern_id, "heuristic", in_test)
+                for pattern_id, regex in SECRET_PATTERNS:
+                    if pattern_id in _HIGH_CONFIDENCE_PREFIX_IDS:
+                        continue
+                    for match in regex.finditer(line):
+                        val_group = 2 if match.lastindex and match.lastindex >= 2 else 1
+                        val_start, val_end = match.start(val_group), match.end(val_group)
+                        if regex_spans and _span_within_any(val_start, val_end, regex_spans):
+                            continue
+                        # Only suppress assignment when a high-confidence key hit overlaps
+                        # this specific value (never because of an unrelated match on the line).
+                        if _spans_overlap(val_start, val_end, high_conf_spans):
+                            continue
+                        value = match.group(val_group)
+                        confidence = _classify_assignment_confidence(value, in_test)
+                        if confidence is None:
+                            continue
+                        record(rel, line_no, pattern_id, confidence, in_test)
+        if scanned_any:
+            text_files += 1
+
+    # Prioritize high-confidence matches first so heuristic/test hits never push
+    # production findings out of the backward-compatible matches list.
+    high_confidence = [entry for entry, _ in high_confidence_map.values()]
+    heuristic = [entry for entry, _ in heuristic_map.values()]
+    test_fixture_count = (
+        sum(1 for _, is_test in high_confidence_map.values() if is_test)
+        + sum(1 for _, is_test in heuristic_map.values() if is_test)
+    )
+    prioritized_matches = high_confidence + heuristic
+    total_matches = len(prioritized_matches)
     evidence = {
-        "matches": matches[:200],
-        "count": len(matches),
+        "matches": prioritized_matches[:MAX_SECRET_MATCHES],
+        "high_confidence_matches": high_confidence[:MAX_SECRET_MATCHES],
+        "heuristic_matches": heuristic[:MAX_SECRET_MATCHES],
+        "count": total_matches,
+        "high_confidence_count": len(high_confidence),
+        "heuristic_count": len(heuristic),
+        "test_fixture_count": test_fixture_count,
+        "truncated": truncated,
+        "excluded_sensitive_files": excluded_sensitive[:50],
+        "excluded_sensitive_count": len(excluded_sensitive),
+        "scan_warnings": scan_warnings[:50],
         "walk_warnings": walk_warnings[:50],
     }
-    return finding(
-        "secrets",
-        "warning" if matches else "ok",
-        evidence,
-        "Secret-like patterns detected; matched values omitted",
-    )
+    non_test_matches = total_matches - test_fixture_count
+    if non_test_matches > 0:
+        status = "warning"
+        message = (
+            f"Secret-like patterns detected ({len(high_confidence)} high-confidence, "
+            f"{len(heuristic)} heuristic; {test_fixture_count} in test/fixture paths); "
+            "matched values omitted"
+        )
+    elif total_matches:
+        status = "info"
+        message = (
+            f"Heuristic secret-like patterns found only in test/fixture paths "
+            f"({total_matches} total); matched values omitted"
+        )
+    else:
+        status = "ok"
+        message = "No secret-like patterns detected; matched values omitted"
+    if truncated or scan_warnings:
+        message += " (scan warnings recorded)"
+    return finding("secrets", status, evidence, message)
 
 
 def scan_git(root: Path) -> dict:
@@ -608,15 +984,16 @@ def start_project_health(
             "project",
         )
     engine.start_task(task.id)
+    snapshot = safe_walk(root)
     findings = [
-        scan_structure(root),
-        scan_docs(root),
-        scan_license(root),
-        scan_dependencies(root),
-        scan_ci(root),
-        scan_tests(root),
-        scan_large_files(root),
-        scan_secrets(root),
+        scan_structure(root, _snapshot=snapshot),
+        scan_docs(root, _snapshot=snapshot),
+        scan_license(root, _snapshot=snapshot),
+        scan_dependencies(root, _snapshot=snapshot),
+        scan_ci(root, _snapshot=snapshot),
+        scan_tests(root, _snapshot=snapshot),
+        scan_large_files(root, _snapshot=snapshot),
+        scan_secrets(root, _snapshot=snapshot),
         scan_git(root),
     ]
     for item in findings:
@@ -652,7 +1029,15 @@ def start_project_health(
                 for item in findings:
                     evidence = item.get("evidence", {})
                     if isinstance(evidence, dict):
-                        evidence = {k: v for k, v in evidence.items() if k not in {"matches", "detected_tests"}}
+                        evidence = {
+                            k: v for k, v in evidence.items()
+                            if k not in {
+                                "matches",
+                                "high_confidence_matches",
+                                "heuristic_matches",
+                                "detected_tests",
+                            }
+                        }
                     payload.append({
                         "check": item["check"],
                         "status": item["status"],
