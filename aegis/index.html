@@ -5,6 +5,20 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>AEGIS · Control centre</title>
 <style>
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f3f6f9;
+  --panel: #ffffff;
+  --panel-2: #edf2f6;
+  --line: #cfd9e2;
+  --text: #12202c;
+  --muted: #516677;
+  --teal: #0f766e;
+  --teal-dark: #d9f3ef;
+  --amber: #9a5c00;
+  --red: #a32638;
+  --bg-chrome: #ffffff;
+}
 :root {
   color-scheme: dark;
   --bg: #0b1118;
@@ -17,7 +31,8 @@
   --teal-dark: #123c3b;
   --amber: #f1bd69;
   --red: #f08383;
-  font: 15px/1.5 "Segoe UI", system-ui, sans-serif;
+  --bg-chrome: #0d161f;
+  font: 14.5px/1.5 "Segoe UI", system-ui, sans-serif;
 }
 * { box-sizing: border-box; }
 body { margin: 0; min-height: 100dvh; background: var(--bg); color: var(--text); }
@@ -37,7 +52,7 @@ h2 { font-size: 20px; }
 h3 { font-size: 15px; }
 a { color: var(--teal); }
 .app { display: grid; grid-template-columns: 245px minmax(0, 1fr); min-height: 100dvh; }
-.sidebar { display: flex; flex-direction: column; gap: 22px; padding: 24px 15px; border-right: 1px solid var(--line); background: #0d161f; }
+.sidebar { display: flex; flex-direction: column; gap: 22px; padding: 24px 15px; border-right: 1px solid var(--line); background: var(--bg-chrome); }
 .brand { display: flex; align-items: center; gap: 10px; padding: 0 11px; font-size: 19px; letter-spacing: 2px; }
 .brand svg { width: 30px; height: 32px; }
 .nav { display: grid; gap: 5px; }
@@ -49,7 +64,8 @@ a { color: var(--teal); }
 .workspace-card { padding: 12px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
 .workspace-card select { width: 100%; margin-top: 6px; padding: 8px; }
 .content { min-width: 0; }
-.topbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 18px 30px; border-bottom: 1px solid var(--line); background: #0d161f; }
+.topbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 30px; border-bottom: 1px solid var(--line); background: var(--bg-chrome); }
+.topbar-right { display: flex; align-items: center; gap: 10px; }
 .topbar small, .muted { color: var(--muted); }
 .status-chip { display: inline-flex; align-items: center; gap: 7px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: 12px; }
 .status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
@@ -80,6 +96,50 @@ main { width: min(1320px, 100%); margin: 0 auto; padding: 30px; }
 .pill.ok { border-color: #287d70; color: var(--teal); }
 .pill.warn { border-color: #765b30; color: var(--amber); }
 .pill.bad { border-color: #783f4b; color: var(--red); }
+.pill.info { border-color: var(--line); color: var(--muted); }
+.workspace-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+.ws-card { display: grid; gap: 10px; padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel-2); text-align: left; cursor: pointer; }
+.ws-card:hover { border-color: var(--teal); }
+.ws-card.selected { border-color: var(--teal); box-shadow: 0 0 0 1px var(--teal); }
+.ws-card-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.ws-card-title { font-weight: 700; font-size: 15px; overflow-wrap: anywhere; }
+.check-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 12px; }
+.check-card { display: grid; gap: 8px; padding: 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2); }
+.check-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.check-details summary { cursor: pointer; color: var(--teal); font-size: 12px; font-weight: 600; }
+.check-details pre { margin: 8px 0 0; max-height: 220px; overflow: auto; padding: 10px; border-radius: 8px; background: var(--panel); border: 1px solid var(--line); font: 12px/1.45 Consolas, "Cascadia Mono", monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.provenance-bar { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel-2); font-size: 12px; }
+.inline-check { display: inline-flex; align-items: center; gap: 8px; margin: 0; font-weight: 500; cursor: pointer; }
+.inline-check input { width: auto; }
+.event-row { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 12px; }
+.event-row:last-child { border-bottom: 0; }
+.mono { font-family: Consolas, "Cascadia Mono", monospace; }
+.tabs { display: flex; flex-wrap: wrap; gap: 6px; border-bottom: 1px solid var(--line); padding-bottom: 10px; }
+.tabs button { background: transparent; border-color: transparent; color: var(--muted); }
+.tabs button.active { color: var(--text); border-color: var(--teal); background: var(--teal-dark); }
+.tab-panel[hidden] { display: none; }
+.coding-layout { display: grid; grid-template-columns: minmax(230px, .32fr) minmax(0, 1fr); gap: 14px; align-items: start; }
+.explorer-list { display: grid; gap: 4px; max-height: 56dvh; overflow: auto; }
+.explorer-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; padding: 7px 9px; border: 1px solid transparent; border-radius: 7px; background: transparent; text-align: left; font-weight: 500; font-size: 13px; }
+.explorer-item:hover { background: var(--panel-2); border-color: var(--line); }
+.explorer-item.selected { background: var(--teal-dark); border-color: var(--teal); }
+.code-viewer { max-height: 56dvh; overflow: auto; margin: 0; padding: 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel-2); font: 12.5px/1.5 Consolas, "Cascadia Mono", monospace; white-space: pre; tab-size: 4; }
+.code-editor { font: 12.5px/1.5 Consolas, "Cascadia Mono", monospace; min-height: 260px; white-space: pre; }
+.diff-box { max-height: 52dvh; overflow: auto; border: 1px solid var(--line); border-radius: 9px; background: var(--panel-2); font: 12.5px/1.45 Consolas, "Cascadia Mono", monospace; padding: 6px 0; }
+.diff-line { padding: 0 12px; white-space: pre; }
+.diff-add { background: #14362e; color: #7ef2da; }
+.diff-del { background: #3b1e25; color: #ffadb4; }
+.diff-hunk { background: #1a2d3d; color: #8ecae6; }
+:root[data-theme="light"] .diff-add { background: #dcfce7; color: #166534; }
+:root[data-theme="light"] .diff-del { background: #fee2e2; color: #991b1b; }
+:root[data-theme="light"] .diff-hunk { background: #e0f2fe; color: #075985; }
+.repo-meta-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
+.plan-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
+.plan-list { margin: 6px 0 0; padding-left: 18px; color: var(--muted); font-size: 13px; }
+.preset-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.preset-row button { padding: 5px 10px; font-size: 12px; font-weight: 500; }
+.form-inline { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: end; }
+@media (max-width: 980px) { .coding-layout { grid-template-columns: 1fr; } .form-inline { grid-template-columns: 1fr; } }
 .notice { padding: 12px; border: 1px solid #765b30; border-radius: 9px; color: var(--amber); background: #2b2113; }
 .error { padding: 10px 12px; border: 1px solid #783f4b; border-radius: 9px; color: var(--red); background: #2b171e; }
 .task-layout { display: grid; grid-template-columns: minmax(230px, .35fr) minmax(0, 1fr); gap: 14px; }
@@ -107,7 +167,7 @@ label { display: block; margin-bottom: 6px; color: var(--muted); font-size: 13px
 .placeholder h2 { margin-bottom: 7px; }
 footer { padding: 18px 30px 30px; color: var(--muted); font-size: 12px; }
 @media (max-width: 980px) { .grid.cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } .task-layout, .grid.two { grid-template-columns: 1fr; } }
-@media (max-width: 700px) { .app { display: block; } .sidebar { position: sticky; top: 0; z-index: 2; display: block; padding: 12px; border-right: 0; border-bottom: 1px solid var(--line); } .brand { margin-bottom: 10px; } .nav { display: flex; overflow-x: auto; } .nav button { min-width: max-content; } .sidebar-note { display: none; } .workspace-card { display: none; } .topbar, main, footer { padding: 16px; } .grid.cards { grid-template-columns: 1fr 1fr; } .chat-entry { max-width: 96%; } }
+@media (max-width: 700px) { .app { display: block; } .sidebar { position: sticky; top: 0; z-index: 2; display: block; padding: 12px; border-right: 0; border-bottom: 1px solid var(--line); } .brand { margin-bottom: 10px; } .nav { display: flex; overflow-x: auto; } .nav button { min-width: max-content; } .sidebar-note { display: none; } .workspace-card { padding: 8px 4px 2px; border-top: 0; } .topbar, main, footer { padding: 16px; } .grid.cards { grid-template-columns: 1fr 1fr; } .chat-entry { max-width: 96%; } }
 @media (max-width: 460px) { .grid.cards { grid-template-columns: 1fr; } .view-head { display: block; } .view-head .actions { margin-top: 12px; } .step-row { grid-template-columns: 1fr; } }
 </style>
 <script src="/ui.js" defer></script>
@@ -123,8 +183,8 @@ footer { padding: 18px 30px 30px; color: var(--muted); font-size: 12px; }
       <button class="active" data-view="dashboard" aria-pressed="true"><span class="nav-mark">⌂</span>Dashboard</button>
       <button data-view="chat" aria-pressed="false"><span class="nav-mark">✦</span>Chat</button>
       <button data-view="tasks" aria-pressed="false"><span class="nav-mark">✓</span>Tasks &amp; Approvals</button>
-      <button data-view="projects" aria-pressed="false"><span class="nav-mark">▦</span>Projects <span class="soon">Soon</span></button>
-      <button data-view="coding" aria-pressed="false"><span class="nav-mark">&lt;/&gt;</span>Coding <span class="soon">Soon</span></button>
+      <button data-view="projects" aria-pressed="false"><span class="nav-mark">▦</span>Projects</button>
+      <button data-view="coding" aria-pressed="false"><span class="nav-mark">&lt;/&gt;</span>Coding</button>
       <button data-view="research" aria-pressed="false"><span class="nav-mark">⌕</span>Research <span class="soon">Soon</span></button>
       <button data-view="documents" aria-pressed="false"><span class="nav-mark">▤</span>Documents <span class="soon">Soon</span></button>
       <button data-view="settings" aria-pressed="false"><span class="nav-mark">⚙</span>Settings <span class="soon">Soon</span></button>
@@ -140,7 +200,10 @@ footer { padding: 18px 30px 30px; color: var(--muted); font-size: 12px; }
   <div class="content">
     <header class="topbar">
       <div><small id="topbarContext">Local control centre</small></div>
-      <div id="modelChip" class="status-chip"><span class="status-dot"></span>Checking model status…</div>
+      <div class="topbar-right">
+        <button id="themeToggle" class="ghost" type="button" title="Toggle light/dark theme">Theme</button>
+        <div id="modelChip" class="status-chip"><span class="status-dot"></span>Checking model status…</div>
+      </div>
     </header>
     <main>
       <section id="view-dashboard" class="view" aria-labelledby="dashboardTitle">
@@ -178,6 +241,281 @@ footer { padding: 18px 30px 30px; color: var(--muted); font-size: 12px; }
           <section id="taskDetail" class="panel"><div class="muted">Select a task to inspect its steps and proposals.</div></section>
         </div>
         <div id="tasksError" role="status"></div>
+      </section>
+
+      <section id="view-projects" class="view" aria-labelledby="projectsTitle" hidden>
+        <div class="view-head">
+          <div>
+            <h1 id="projectsTitle">Projects</h1>
+            <p>Manage configured workspaces, run Project Health scans, and inspect verified reports.</p>
+          </div>
+          <div class="actions">
+            <button id="refreshProjects" class="ghost" type="button">Refresh</button>
+            <button id="openCodingFromProjects" type="button">Open Coding</button>
+            <button id="runProjectHealth" class="primary" type="button">Run Project Health</button>
+          </div>
+        </div>
+        <div id="projectsError" role="status"></div>
+        <section class="panel">
+          <div class="panel-head">
+            <h2>Configured workspaces</h2>
+            <span id="workspaceCountMeta" class="meta">0 workspaces</span>
+          </div>
+          <div id="projectsWorkspaceGrid" class="workspace-grid"></div>
+        </section>
+        <div id="activeProjectContainer" class="view" hidden>
+          <div class="grid cards">
+            <article class="card"><h3>Active project</h3><div id="projMetricId" class="metric">—</div><div id="projMetricDesc" class="meta">Selected workspace</div></article>
+            <article class="card"><h3>Health status</h3><div id="projMetricHealth" class="metric">—</div><div id="projMetricHealthMeta" class="meta">No report yet</div></article>
+            <article class="card"><h3>Pending approvals</h3><div id="projMetricApprovals" class="metric">0</div><div class="meta">Requires your decision</div></article>
+            <article class="card"><h3>Last activity</h3><div id="projMetricActivity" class="metric">—</div><div id="projMetricTaskCounts" class="meta">0 tasks</div></article>
+          </div>
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Project Health workflow</h2>
+              <div class="actions">
+                <label class="inline-check" for="healthModelSummary"><input id="healthModelSummary" type="checkbox"> Optional model summary</label>
+                <button id="viewLatestReportBtn" type="button">View latest report</button>
+                <button id="viewProjectTasksBtn" class="ghost" type="button">View task history</button>
+                <button id="openProjectApprovalsBtn" class="ghost" type="button">Pending approvals</button>
+              </div>
+            </div>
+            <div id="projHealthBanner" class="detail-grid"></div>
+          </section>
+          <section id="projReportSection" class="panel" hidden>
+            <div class="panel-head">
+              <h2>Project Health report</h2>
+              <div id="projReportBadge"></div>
+            </div>
+            <div id="projReportViewer" class="detail-grid"></div>
+          </section>
+          <div class="grid two">
+            <section class="panel">
+              <div class="panel-head"><h2>Recent project activity</h2><button data-view-link="tasks" class="ghost" type="button">All tasks</button></div>
+              <div id="projRecentTasks" class="list"></div>
+            </section>
+            <section class="panel">
+              <div class="panel-head"><h2>Pending approvals</h2><button data-view-link="tasks" class="ghost" type="button">Review</button></div>
+              <div id="projPendingApprovals" class="list"></div>
+            </section>
+          </div>
+        </div>
+      </section>
+
+      <section id="view-coding" class="view" aria-labelledby="codingTitle" hidden>
+        <div class="view-head">
+          <div>
+            <h1 id="codingTitle">Coding Workspace</h1>
+            <p>Explore confined workspace files, inspect Git state, analyze code, plan changes, and review controlled patches.</p>
+          </div>
+          <div class="actions">
+            <button id="refreshCoding" class="ghost" type="button">Refresh repo</button>
+            <button id="openProjectsFromCoding" class="ghost" type="button">Projects</button>
+            <button id="openTasksFromCoding" type="button">Tasks &amp; Approvals</button>
+          </div>
+        </div>
+        <div id="codingError" role="status"></div>
+        <section id="repoOverviewPanel" class="panel">
+          <div class="panel-head">
+            <h2>Repository overview</h2>
+            <div id="repoStatusBadge"></div>
+          </div>
+          <div id="repoOverviewBody" class="detail-grid"><p class="muted">Select a configured workspace to inspect repository status.</p></div>
+        </section>
+        <div class="tabs" role="tablist" aria-label="Coding tools">
+          <button type="button" class="active" data-coding-tab="explorer" role="tab" aria-selected="true">Explorer</button>
+          <button type="button" data-coding-tab="assistant" role="tab" aria-selected="false">Assistant</button>
+          <button type="button" data-coding-tab="analysis" role="tab" aria-selected="false">Analysis</button>
+          <button type="button" data-coding-tab="plan" role="tab" aria-selected="false">Implementation plan</button>
+          <button type="button" data-coding-tab="patch" role="tab" aria-selected="false">Patch &amp; review</button>
+        </div>
+
+        <section id="coding-tab-explorer" class="tab-panel">
+          <div class="coding-layout">
+            <section class="panel">
+              <div class="panel-head">
+                <h3>Files</h3>
+                <button id="explorerUpBtn" class="ghost" type="button" disabled>Up</button>
+              </div>
+              <div id="explorerPathMeta" class="meta mono" style="margin-bottom:8px;">/</div>
+              <div id="explorerList" class="explorer-list"></div>
+              <div id="explorerExcludedMeta" class="meta" style="margin-top:8px;"></div>
+            </section>
+            <section class="panel">
+              <div class="panel-head">
+                <div>
+                  <h3 id="viewerFilename">File viewer</h3>
+                  <div id="viewerMeta" class="meta mono">Select a file from the explorer.</div>
+                </div>
+                <div class="actions">
+                  <button id="viewerAskBtn" class="ghost" type="button" disabled>Ask assistant</button>
+                  <button id="viewerAnalyzeBtn" class="ghost" type="button" disabled>Analyze</button>
+                  <button id="viewerPlanBtn" class="ghost" type="button" disabled>Plan change</button>
+                  <button id="viewerPatchBtn" type="button" disabled>Propose patch</button>
+                </div>
+              </div>
+              <pre id="codeViewer" class="code-viewer">No file selected.</pre>
+            </section>
+          </div>
+        </section>
+
+        <section id="coding-tab-assistant" class="tab-panel" hidden>
+          <section class="panel form-row">
+            <div class="panel-head">
+              <h2>AI coding assistant</h2>
+              <div id="assistProviderBadge" class="meta">Model Gateway · read-only</div>
+            </div>
+            <div class="preset-row">
+              <button type="button" data-assist-preset="Explain the structure and purpose of this repository.">Explain repo</button>
+              <button type="button" data-assist-preset="Explain this file, its responsibilities, and key functions.">Explain file</button>
+              <button type="button" data-assist-preset="Identify potential bugs or edge cases in this code.">Find bugs</button>
+              <button type="button" data-assist-preset="Review code quality, readability, and security concerns.">Security &amp; quality</button>
+              <button type="button" data-assist-preset="Explain the key dependencies and potential risks.">Explain dependencies</button>
+              <button type="button" data-assist-preset="Suggest concrete, minimal improvements for this code.">Suggest improvements</button>
+            </div>
+            <form id="assistForm" class="form-row">
+              <div class="form-inline">
+                <div>
+                  <label for="assistFilePath">Attach permitted workspace file (optional)</label>
+                  <input id="assistFilePath" maxlength="300" placeholder="e.g. aegis/workspaces.py" autocomplete="off">
+                </div>
+                <div>
+                  <label for="assistMode">Model routing mode</label>
+                  <select id="assistMode">
+                    <option value="local_only">local_only</option>
+                    <option value="auto">auto (consent-gated)</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label for="assistPrompt">Question</label>
+                <textarea id="assistPrompt" required maxlength="2000" rows="3" placeholder="Ask AEGIS to explain code, spot bugs, or review security…"></textarea>
+              </div>
+              <div class="actions">
+                <button id="assistSubmit" class="primary" type="submit">Ask assistant</button>
+                <span class="meta">Read-only · never executes tools, modifies files, or approves actions.</span>
+              </div>
+            </form>
+            <div id="assistResponse" class="detail-grid"></div>
+          </section>
+        </section>
+
+        <section id="coding-tab-analysis" class="tab-panel" hidden>
+          <section class="panel form-row">
+            <div class="panel-head">
+              <h2>Deterministic code analysis</h2>
+              <span class="pill info">Static analysis · no writes</span>
+            </div>
+            <form id="analysisForm" class="form-row">
+              <div class="form-inline">
+                <div>
+                  <label for="analysisPath">Permitted file or directory (optional)</label>
+                  <input id="analysisPath" maxlength="300" placeholder="Leave empty to scan workspace root" autocomplete="off">
+                </div>
+                <div>
+                  <label class="inline-check" for="analysisUseModel" style="padding-bottom:10px;"><input id="analysisUseModel" type="checkbox"> Request model note (honest fallback)</label>
+                </div>
+              </div>
+              <div>
+                <label for="analysisPrompt">Focus / query</label>
+                <input id="analysisPrompt" maxlength="1000" placeholder="e.g. Check syntax errors and risky eval/exec usage">
+              </div>
+              <div>
+                <label for="analysisStacktrace">Optional stacktrace</label>
+                <textarea id="analysisStacktrace" rows="3" maxlength="20000" placeholder="Paste a Python traceback to parse frames and exception details…"></textarea>
+              </div>
+              <div class="actions">
+                <button id="analysisSubmit" class="primary" type="submit">Run static analysis</button>
+              </div>
+            </form>
+            <div id="analysisResult" class="detail-grid"></div>
+          </section>
+        </section>
+
+        <section id="coding-tab-plan" class="tab-panel" hidden>
+          <section class="panel form-row">
+            <div class="panel-head">
+              <h2>Implementation plan</h2>
+              <span class="pill info">Read-only planning</span>
+            </div>
+            <form id="planForm" class="form-row">
+              <div class="form-inline">
+                <div>
+                  <label for="planPath">Scope path (optional)</label>
+                  <input id="planPath" maxlength="300" placeholder="e.g. aegis/coding" autocomplete="off">
+                </div>
+                <div>
+                  <label for="planMode">Model routing mode</label>
+                  <select id="planMode">
+                    <option value="local_only">local_only</option>
+                    <option value="auto">auto (consent-gated)</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label for="planObjective">Engineering objective</label>
+                <textarea id="planObjective" required maxlength="1000" rows="3" placeholder="Describe what you want to implement or fix…"></textarea>
+              </div>
+              <div class="actions">
+                <button id="planSubmit" class="primary" type="submit">Generate plan</button>
+                <span class="meta">Does not modify any files. Inspect and accept before proposing a patch.</span>
+              </div>
+            </form>
+            <div id="planResult" class="detail-grid"></div>
+          </section>
+        </section>
+
+        <section id="coding-tab-patch" class="tab-panel" hidden>
+          <section id="patchWorkspacePanel" class="panel form-row">
+            <div class="panel-head">
+              <h2>Controlled patch proposal &amp; review</h2>
+              <span class="pill warn">Proposal → Approve → Execute → Verify</span>
+            </div>
+            <p class="muted">Proposing a patch never modifies repository files. Every write requires explicit approval, expected SHA-256 verification, and separate execution through durable execution intents.</p>
+            <div class="form-inline">
+              <div>
+                <label for="patchPath">Target workspace file (relative path)</label>
+                <input id="patchPath" maxlength="300" placeholder="e.g. app.py" autocomplete="off">
+              </div>
+              <div class="actions">
+                <button id="patchLoadBtn" type="button">Load current file</button>
+              </div>
+            </div>
+            <div class="detail-line">
+              <span><strong>Expected old SHA-256:</strong> <span id="patchExpectedSha" class="mono">—</span></span>
+              <span><strong>Loaded bytes:</strong> <span id="patchLoadedBytes">—</span></span>
+            </div>
+            <div>
+              <label for="patchReason">Reason for change</label>
+              <input id="patchReason" maxlength="500" placeholder="Brief summary of why this bounded change is needed">
+            </div>
+            <div>
+              <label for="patchEditor">Proposed file content</label>
+              <textarea id="patchEditor" class="code-editor" spellcheck="false" placeholder="Load a file from the workspace or paste the full proposed UTF-8 file content…"></textarea>
+            </div>
+            <div class="actions">
+              <button id="patchPreviewBtn" type="button">Preview diff</button>
+              <button id="patchProposeBtn" class="primary" type="button">Create patch proposal</button>
+              <span class="meta">Creates a Guardian proposal only — no file is written.</span>
+            </div>
+            <div id="patchError" role="status"></div>
+            <div id="patchPreviewResult" class="detail-grid"></div>
+          </section>
+          <section class="panel" style="margin-top:14px;">
+            <div class="panel-head">
+              <h3>Active patch proposal &amp; lifecycle</h3>
+              <button id="patchRefreshLifecycleBtn" class="ghost" type="button" hidden>Refresh state</button>
+            </div>
+            <div id="patchLifecyclePanel" class="detail-grid"><p class="muted">Create a patch proposal or select a recent coding_patch task below to inspect its diff, approve/reject, execute, and verify.</p></div>
+          </section>
+          <section class="panel" style="margin-top:14px;">
+            <div class="panel-head">
+              <h3>Recent patch tasks for this workspace</h3>
+              <button id="patchRefreshListBtn" class="ghost" type="button">Refresh list</button>
+            </div>
+            <div id="patchTaskList" class="list"></div>
+          </section>
+        </section>
       </section>
 
       <section id="view-studio" class="view" aria-labelledby="studioTitle" hidden>

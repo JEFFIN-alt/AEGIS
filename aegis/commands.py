@@ -41,6 +41,10 @@ ALLOWLIST: dict[str, CommandSpec] = {
         "git.is_repo",
         ["git", "-C", "{workspace}", "rev-parse", "--is-inside-work-tree"],
     ),
+    "git.branch": CommandSpec(
+        "git.branch",
+        ["git", "-C", "{workspace}", "rev-parse", "--abbrev-ref", "HEAD"],
+    ),
     "git.status": CommandSpec(
         "git.status", ["git", "-C", "{workspace}", "status", "--porcelain"]
     ),
@@ -248,6 +252,7 @@ def run_command_output(name: str, workspace: Path) -> tuple[CommandResult, str |
 def run_git_metadata(workspace: Path) -> dict[str, CommandResult]:
     return {name: run_command(name, workspace) for name in (
         "git.is_repo",
+        "git.branch",
         "git.status",
         "git.head",
         "git.log5",
