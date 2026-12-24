@@ -39,7 +39,9 @@ async function requestJSON(path, options = {}) {
   }
   if (!response.ok) {
     const detail = data && typeof data.detail === "string" ? data.detail : "";
-    throw new ApiError(response.status, API_MESSAGES[response.status] || detail || "Request failed.");
+    // Server detail first: it says what to do next (e.g. "Add a project
+    // first"); the generic per-status text is only a fallback.
+    throw new ApiError(response.status, detail || API_MESSAGES[response.status] || "Request failed.");
   }
   return data;
 }

@@ -585,8 +585,24 @@ def chat_project_health(request: ChatProjectHealthRequest):
     """User approved the chat proposal card: start existing Project Health workflow."""
     workspaces = list_workspaces()
     workspace_id = request.workspace_id or (workspaces[0]["id"] if workspaces else None)
+    auto_added = False
     if not workspace_id:
-        raise HTTPException(409, "No workspace configured. Add a project first (Home > Add project).")
+        # Fresh install: no project added yet. Approving the card is consent to
+        # scan AEGIS's own folder, so register it instead of dead-ending.
+        try:
+            add_workspace("aegis", str(ROOT),
+                          "AEGIS itself (auto-added on first Project Health check)")
+            workspace_id = "aegis"
+            auto_added = True
+        except FileExistsError:
+            workspace_id = "aegis"
+        except (ValueError, OSError) as exc:
+            raise HTTPException(
+                409,
+                "No workspace configured and AEGIS could not auto-add its own "
+                f"folder ({exc}). Add a project first (Home > Add project), "
+                "then try again.",
+            ) from exc
     try:
         root = resolve_workspace(workspace_id)
     except (KeyError, ValueError) as exc:
@@ -601,7 +617,16 @@ def chat_project_health(request: ChatProjectHealthRequest):
                 "proposal": {"proposal_id": proposal.id, "summary": proposal.summary,
                              "expires_at": proposal.expires_at, "action_hash": proposal.action_hash},
                 "read_findings_summary": result["read_findings_summary"],
-                "message": "Project Health scan done (read-only). Approve the report proposal in Tasks & Approvals to save the report."}
+                "message": ("No project was added yet, so I scanned the AEGIS folder itself. "
+                            if auto_added else "")
+                           + "Project Health scan done (read-only). Approve the report proposal in Tasks & Approvals to save the report."}
+    except TaskConflictError as exc:
+        raise HTTPException(
+            409,
+            "A Project Health check is already waiting for your decision. "
+            "Open Tasks & Approvals and approve or reject that report "
+            "proposal first, then run the check again.",
+        ) from exc
     finally:
         store.close()
 
