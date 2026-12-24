@@ -2225,15 +2225,39 @@ async function submitChat(event) {
       btn.addEventListener("click", async () => {
         btn.disabled = true;
         try {
-          const done = result.proposal.type === "memory_remember"
-            ? await postJSON("/memory/remember", {text: result.proposal.text})
-            : await postJSON("/chat/project-health", {});
+          const pr = result.proposal;
+          let done;
+          if (pr.type === "memory_remember") done = await postJSON("/memory/remember", {text: pr.text});
+          else if (pr.type === "web_search") done = await postJSON("/assistant/search", {query: pr.query});
+          else if (pr.type === "reminder_add") { done = await postJSON("/assistant/reminders", {text: pr.text, due_at: pr.due_at}); loadReminders(); }
+          else if (pr.type === "file_explain") done = await postJSON("/assistant/file/explain", {path: pr.path});
+          else if (pr.type === "email_read") done = await postJSON("/assistant/email/read", {});
+          else if (pr.type === "calendar_read") done = await postJSON("/assistant/calendar/read", {});
+          else if (pr.type === "file_edit") {
+            const prev = await postJSON("/assistant/file/edit/preview", {path: pr.path, old: pr.old, new: pr.new});
+            const e2 = displayChat("Diff — confirm to apply", prev.diff || "(no changes)");
+            const confirm = create("button", "Confirm apply", "primary");
+            confirm.type = "button";
+            confirm.addEventListener("click", async () => {
+              confirm.disabled = true;
+              try {
+                const applied = await postJSON("/assistant/file/edit/apply",
+                  {path: pr.path, old: pr.old, new: pr.new, sha256_before: prev.sha256_before});
+                displayChat("AEGIS", applied.message);
+              } catch (e) { displayChat("Unavailable", e.message); }
+            });
+            e2.append(document.createElement("br"), confirm);
+            return;
+          }
+          else done = await postJSON("/chat/project-health", {});
           displayChat("AEGIS", done.message || "Done.");
+          speakText(done.message || "");
         } catch (e) { displayChat("Unavailable", e.message); }
       });
       entry.append(document.createElement("br"), btn);
     } else {
       displayChat(result.kind === "model" ? "Model · unverified text" : "Capabilities", result.message);
+      speakText(result.message);
     }
     state.chatHistory.push({prompt, message: result.message});
     if (state.chatHistory.length > 2) state.chatHistory.shift();
@@ -2265,8 +2289,79 @@ async function readPdf(event) {
   }
 }
 
+
+// Voice (browser Web Speech API: free, no key; Chrome/Edge best) + reminders
+function speakText(text) {
+  const toggle = el("speakToggle");
+  if (!toggle || !toggle.checked || !window.speechSynthesis || !text) return;
+  window.speechSynthesis.cancel();
+  window.speechSynthesis.speak(new SpeechSynthesisUtterance(String(text).slice(0, 500)));
+}
+function startVoice() {
+  const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!Rec) { displayChat("AEGIS", "Voice input is not supported in this browser. Try Chrome or Edge."); return; }
+  const rec = new Rec();
+  rec.lang = "en-IN";
+  rec.interimResults = false;
+  rec.onresult = (event) => {
+    el("chatPrompt").value = event.results[0][0].transcript;
+    el("chatCompose").requestSubmit();
+  };
+  rec.onerror = (event) => displayChat("AEGIS", "Voice error: " + event.error);
+  rec.start();
+  displayChat("AEGIS", "Listening… speak now.");
+}
+async function loadReminders() {
+  const box = el("remindersList");
+  if (!box) return;
+  try {
+    const data = await getJSON("/assistant/reminders");
+    clear(box);
+    if (!data.reminders.length) {
+      box.append(create("p", 'No reminders yet. Say "remind me tomorrow 9am to ..." in chat.', "meta"));
+      return;
+    }
+    data.reminders.forEach(r => {
+      const row = create("div", "", "list-row");
+      const due = new Date(r.due_at);
+      const label = (due <= new Date() ? "⏰ DUE " : "") + due.toLocaleString() + " — " + r.text;
+      row.append(create("span", label));
+      const doneBtn = create("button", "Done", "ghost");
+      doneBtn.type = "button";
+      doneBtn.addEventListener("click", async () => {
+        await postJSON(`/assistant/reminders/${r.id}/done`, {});
+        loadReminders();
+      });
+      row.append(doneBtn);
+      box.append(row);
+    });
+    if (data.due && data.due.length) {
+      displayChat("⏰ Reminder", data.due.map(r => r.text).join("; "));
+      speakText("Reminder: " + data.due.map(r => r.text).join("; "));
+    }
+  } catch (_e) { /* reminders panel is best-effort */ }
+}
+async function loadIntegrations() {
+  const box = el("integrationsStatus");
+  if (!box) return;
+  try {
+    const st = await getJSON("/assistant/integrations/status");
+    clear(box);
+    const line = (name, ok) => box.append(create("div", `${ok ? "✅" : "⚪"} ${name}${ok ? " connected" : " not set up"}`, "kv-row"));
+    line("Email (Gmail read-only)", st.email_configured);
+    line("Calendar (read-only)", st.calendar_configured);
+    line("Telegram bot", st.telegram_configured);
+    box.append(create("div", "WhatsApp: " + st.whatsapp, "meta"));
+  } catch (_e) { /* best-effort */ }
+}
+
 function bindForms() {
   el("chatCompose").addEventListener("submit", submitChat);
+  const mic = el("micBtn");
+  if (mic) mic.addEventListener("click", startVoice);
+  loadReminders();
+  loadIntegrations();
+  setInterval(loadReminders, 60000);
   el("chatPrompt").addEventListener("keydown", event => {
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
       event.preventDefault();

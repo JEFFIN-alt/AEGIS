@@ -575,7 +575,7 @@ footer { padding: 16px 28px 26px; color: var(--muted); font-size: 12px; border-t
         <div class="view-head">
           <div>
             <h1 id="chatTitle">Chat</h1>
-            <p>Text-only conversation through your configured local model.</p>
+            <p>Chat, web search, reminders, files, email/calendar (read-only) and voice. You approve every action.</p>
           </div>
           <div id="chatModelStatus" class="status-chip"><span class="status-dot"></span>Model status loading…</div>
         </div>
@@ -586,11 +586,16 @@ footer { padding: 16px 28px 26px; color: var(--muted); font-size: 12px; border-t
             <textarea id="chatPrompt" required maxlength="2000" rows="3" placeholder="Ask a question or type /help"></textarea>
             <div class="view-head">
               <small class="muted">Enter to send · Shift + Enter for a new line</small>
+              <label class="muted"><input type="checkbox" id="speakToggle"> Speak replies</label>
+              <button class="ghost" type="button" id="micBtn">🎤 Voice</button>
               <button class="primary" type="submit">Send message</button>
             </div>
           </form>
         </section>
-        <p class="meta">Try: "remember I like Malayalam replies" or "check my project health" — you approve every action.</p>
+        <p class="meta">Try: "search latest AI news", "remind me in 10 minutes to drink water", "explain file README.md", "check my email", "check my calendar" — you approve every action.</p>
+        <section class="panel"><div class="panel-head"><h2>Reminders</h2></div>
+          <div id="remindersList"><p class="meta">No reminders yet. Say "remind me tomorrow 9am to ..." in chat.</p></div>
+        </section>
       </section>
 
       <!-- ============================================================ -->
@@ -614,6 +619,10 @@ footer { padding: 16px 28px 26px; color: var(--muted); font-size: 12px; border-t
             <button class="primary" type="submit">Add provider</button>
             <p class="meta" id="provResult"></p>
           </form></section>
+        <section class="panel"><div class="panel-head"><h2>Integrations</h2></div>
+          <div id="integrationsStatus"><p class="meta">Checking…</p></div>
+          <p class="meta">Setup (env vars only, never typed here): docs/ASSISTANT_SETUP.md — Gmail App Password, Calendar secret iCal URL, Telegram bot token. WhatsApp needs Meta business verification.</p>
+        </section>
         <section class="panel">
           <div class="panel-head"><h2>How AEGIS thinks</h2></div>
           <div class="kv-row">

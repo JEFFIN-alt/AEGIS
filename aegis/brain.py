@@ -38,9 +38,12 @@ SYSTEM_PROMPT = (
 )
 
 CHAT_HELP = (
-    "Chat can answer questions and draft text via a free hosted API (OpenRouter) "
-    "or the local model. Say 'remember <fact>' to save memory (approval card), "
-    "or 'check my project health' to get a Project Health proposal card. "
+    "Chat can answer via a free hosted API (OpenRouter) or the local model. "
+    "Approval-card commands: 'remember <fact>', 'check my project health', "
+    "'search <query>' (web search), 'remind me in 10 minutes to <task>' / "
+    "'remind me tomorrow 9am to <task>', 'explain file <path>', "
+    "'append to <path>: <text>', 'edit <path>: replace \"old\" with \"new\"', "
+    "'check my email', 'check my calendar'. Voice: mic button in Chat. "
     "Chat cannot approve actions itself: AI suggests, Python decides, you approve."
 )
 _CHAT_SCHEMA = {
@@ -253,4 +256,45 @@ def chat_intent(prompt: str) -> dict | None:
     if any(k in low for k in ("project health", "health check", "project check cheyyu", "health nokku")):
         return {"kind": "proposal", "message": "Run Project Health check?",
                 "proposal": {"type": "project_health", "summary": "Check project health (read-only scan, report needs separate approval)"}}
+    import re as _re
+    m = _re.match(r"(?:search|web search|google)[: ]+(.+)$", text, _re.I)
+    if m:
+        q = m.group(1).strip()
+        return {"kind": "proposal", "message": f"Search the web for: {q}",
+                "proposal": {"type": "web_search", "query": q,
+                             "summary": f"Web search (DuckDuckGo, free): {q}"}}
+    from .assistant import parse_reminder
+    parsed = parse_reminder(text)
+    if parsed:
+        due, what = parsed
+        return {"kind": "proposal", "message": f"Remind you: {what}",
+                "proposal": {"type": "reminder_add", "text": what,
+                             "due_at": due.isoformat(),
+                             "summary": f"Reminder {due.strftime('%d %b %I:%M %p')}: {what}"}}
+    m = _re.match(r"explain (?:file )?(.+)$", text, _re.I)
+    if m:
+        path = m.group(1).strip().strip('"')
+        return {"kind": "proposal", "message": f"Read file: {path}",
+                "proposal": {"type": "file_explain", "path": path,
+                             "summary": f"Explain file (read-only): {path}"}}
+    m = _re.match(r"append to (.+?):\s*(.+)$", text, _re.I | _re.S)
+    if m:
+        return {"kind": "proposal", "message": "Append to file?",
+                "proposal": {"type": "file_edit", "path": m.group(1).strip(),
+                             "old": "", "new": m.group(2).strip(),
+                             "summary": f"Append to {m.group(1).strip()} (diff shown before apply)"}}
+    m = _re.match(r'edit (.+?):\s*replace "(.+?)" with "(.*)"$', text, _re.I | _re.S)
+    if m:
+        return {"kind": "proposal", "message": "Edit file?",
+                "proposal": {"type": "file_edit", "path": m.group(1).strip(),
+                             "old": m.group(2), "new": m.group(3),
+                             "summary": f"Edit {m.group(1).strip()} (diff shown before apply)"}}
+    if any(k in low for k in ("check my email", "check email", "email nokku", "inbox")):
+        return {"kind": "proposal", "message": "Read email headers?",
+                "proposal": {"type": "email_read",
+                             "summary": "Read latest email headers (read-only, never sends)"}}
+    if any(k in low for k in ("check my calendar", "calendar nokku", "my schedule", "upcoming events")):
+        return {"kind": "proposal", "message": "Read calendar?",
+                "proposal": {"type": "calendar_read",
+                             "summary": "Read upcoming calendar events (read-only)"}}
     return None

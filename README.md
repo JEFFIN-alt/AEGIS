@@ -16,8 +16,7 @@ score and a fix-first list. Nothing is changed, no tests are executed,
 no model or network is used. This is the same deterministic scanner
 the full app runs behind its proposal/approval workflow.
 
-Example output on this repo: health score **79/100** — fix first:
-missing LICENSE file.
+Example output on this repo: health score **79/100**.
 
 New here? Read [docs/MODULE_MAP.md](docs/MODULE_MAP.md) — every module
 in plain words, in the order to learn them.
@@ -32,6 +31,14 @@ Try in chat: `remember I like Manglish` or `check my project health` —
 both return an approval card; nothing runs without your approval.
 Memory lives in one `memory.md` file. Heavy GPU tasks:
 [docs/GPU_HEAVY_TASKS.md](docs/GPU_HEAVY_TASKS.md) (honest: no automatic free GPU).
+
+## Full assistant tools (all approval-gated)
+Web search (DuckDuckGo/Bing, free, no key), reminders (local, due banner in UI),
+file explain/edit (diff shown, then Confirm apply), email + calendar
+(read-only, env-var setup), voice (browser mic + speak replies), and a
+Telegram bridge (`python -m aegis.telegram_bridge`; approvals stay in the UI).
+Setup: [docs/ASSISTANT_SETUP.md](docs/ASSISTANT_SETUP.md).
+WhatsApp is honestly not available (Meta business verification required).
 
 AEGIS is a local-first personal assistant prototype. The V0.6 development
 workflow researches one public page and saves a question-focused report.

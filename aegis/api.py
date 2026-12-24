@@ -538,6 +538,129 @@ def memory_get():
     from .memory import read_memory
     return {"memory": read_memory()}
 
+# ------------------------------------------------- full-assistant tools
+# Each endpoint runs only after the user approves its chat proposal card.
+
+class SearchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    query: str = Field(min_length=1, max_length=200)
+
+@app.post("/assistant/search", dependencies=LOCAL_ONLY)
+def assistant_search(request: SearchRequest):
+    from .assistant import web_search
+    try:
+        results = web_search(request.query)
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(502, str(exc)) from exc
+    lines = [f"{i}. {r['title']}\n   {r['url']}\n   {r['snippet']}"
+             for i, r in enumerate(results, 1)]
+    return {"results": results,
+            "message": "Web results (snippets, not verified facts):\n" + "\n".join(lines)}
+
+class ReminderAddRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    text: str = Field(min_length=1, max_length=300)
+    due_at: str = Field(min_length=1, max_length=64)
+
+@app.post("/assistant/reminders", dependencies=LOCAL_ONLY)
+def assistant_reminder_add(request: ReminderAddRequest):
+    from .assistant import add_reminder
+    try:
+        item = add_reminder(request.text, request.due_at)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return {"reminder": item, "message": f"Reminder set for {item['due_at']}: {item['text']}"}
+
+@app.get("/assistant/reminders", dependencies=LOCAL_ONLY)
+def assistant_reminders():
+    from .assistant import due_reminders, list_reminders
+    return {"reminders": list_reminders(), "due": due_reminders()}
+
+@app.post("/assistant/reminders/{reminder_id}/done", dependencies=LOCAL_ONLY)
+def assistant_reminder_done(reminder_id: str):
+    from .assistant import complete_reminder
+    if not complete_reminder(reminder_id):
+        raise HTTPException(404, "Reminder not found")
+    return {"done": True}
+
+def _assistant_root() -> Path:
+    workspaces = list_workspaces()
+    if workspaces:
+        try:
+            return resolve_workspace(workspaces[0]["id"])
+        except (KeyError, ValueError, OSError):
+            pass
+    return ROOT
+
+class FileExplainRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    path: str = Field(min_length=1, max_length=300)
+
+@app.post("/assistant/file/explain", dependencies=LOCAL_ONLY)
+def assistant_file_explain(request: FileExplainRequest):
+    from .assistant import explain_file
+    try:
+        info = explain_file(_assistant_root(), request.path)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return {**info, "message": f"{info['path']} — {info['lines']} lines, {info['bytes']} bytes\n\n{info['excerpt']}"}
+
+class FileEditRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    path: str = Field(min_length=1, max_length=300)
+    old: str = Field(default="", max_length=4000)
+    new: str = Field(min_length=1, max_length=4000)
+    sha256_before: str | None = Field(default=None, max_length=64)
+
+@app.post("/assistant/file/edit/preview", dependencies=LOCAL_ONLY)
+def assistant_file_edit_preview(request: FileEditRequest):
+    from .assistant import preview_file_edit
+    try:
+        return preview_file_edit(_assistant_root(), request.path, request.old, request.new)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+@app.post("/assistant/file/edit/apply", dependencies=LOCAL_ONLY)
+def assistant_file_edit_apply(request: FileEditRequest):
+    """Second approval: user saw the diff and clicked Confirm apply."""
+    from .assistant import apply_file_edit
+    if not request.sha256_before:
+        raise HTTPException(422, "Preview the diff first")
+    try:
+        result = apply_file_edit(_assistant_root(), request.path, request.old,
+                                 request.new, request.sha256_before)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {**result, "message": f"Applied edit to {result['path']}"}
+
+@app.get("/assistant/integrations/status", dependencies=LOCAL_ONLY)
+def assistant_integrations_status():
+    from .assistant import google_status
+    return google_status()
+
+@app.post("/assistant/email/read", dependencies=LOCAL_ONLY)
+def assistant_email_read():
+    from .assistant import read_email_headers
+    try:
+        items = read_email_headers()
+    except RuntimeError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(502, f"Email read failed ({type(exc).__name__}). "
+                                 "Check the App Password and IMAP access.") from exc
+    lines = [f"- {i['subject'] or '(no subject)'} — {i['from']} ({i['date']})" for i in items]
+    return {"emails": items, "message": "Latest email (read-only):\n" + "\n".join(lines)}
+
+@app.post("/assistant/calendar/read", dependencies=LOCAL_ONLY)
+def assistant_calendar_read():
+    from .assistant import read_calendar_events
+    try:
+        items = read_calendar_events()
+    except RuntimeError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    lines = [f"- {i['start']}  {i['summary']}" for i in items] or ["No upcoming events found."]
+    return {"events": items, "message": "Upcoming calendar events:\n" + "\n".join(lines)}
+
 class ProviderAddRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: str = Field(min_length=1, max_length=64)

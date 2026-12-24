@@ -300,6 +300,13 @@ class TestPhase10D1SecurityRoutes(unittest.TestCase):
             ("GET", "/tasks/{task_id}"),
             ("GET", "/tasks/{task_id}/report"),
             ("POST", "/studio/read"),
+            ("POST", "/assistant/search"),
+            ("GET", "/assistant/reminders"),
+            ("POST", "/assistant/file/explain"),
+            ("POST", "/assistant/file/edit/preview"),
+            ("GET", "/assistant/integrations/status"),
+            ("POST", "/assistant/email/read"),
+            ("POST", "/assistant/calendar/read"),
         }
         expected_blocked_legacy = {
             ("POST", "/demo/funding"),
@@ -324,6 +331,9 @@ class TestPhase10D1SecurityRoutes(unittest.TestCase):
             ("POST", "/memory/remember"),
             ("POST", "/settings/providers"),
             ("POST", "/chat/project-health"),
+            ("POST", "/assistant/reminders"),
+            ("POST", "/assistant/reminders/{reminder_id}/done"),
+            ("POST", "/assistant/file/edit/apply"),
         }
 
         actual = set()
