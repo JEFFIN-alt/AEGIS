@@ -294,6 +294,7 @@ class TestPhase10D1SecurityRoutes(unittest.TestCase):
             ("GET", "/documents"),
             ("GET", "/documents/search"),
             ("GET", "/providers"),
+            ("GET", "/memory"),
             ("GET", "/consents"),
             ("GET", "/tasks"),
             ("GET", "/tasks/{task_id}"),
@@ -320,6 +321,9 @@ class TestPhase10D1SecurityRoutes(unittest.TestCase):
             ("POST", "/workspaces"),
             ("POST", "/tasks"),
             ("POST", "/tasks/{task_id}/cancel"),
+            ("POST", "/memory/remember"),
+            ("POST", "/settings/providers"),
+            ("POST", "/chat/project-health"),
         }
 
         actual = set()

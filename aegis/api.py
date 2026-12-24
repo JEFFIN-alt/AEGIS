@@ -16,7 +16,9 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 from .brain import (
     BrainError,
     InvalidModelResponse,
+    GatewayChatBackend,
     LlamaServerBackend,
+    chat_intent,
     chat_reply,
     run_once,
 )
@@ -491,11 +493,14 @@ class ChatRequest(AgentRequest):
 
 @app.post("/chat", dependencies=LOCAL_ONLY)
 def chat(request: ChatRequest):
+    intent = chat_intent(request.prompt)
+    if intent is not None:
+        return intent
     try:
         return chat_reply(
             request.prompt,
             [turn.model_dump() for turn in request.history],
-            LlamaServerBackend(chat_only=True),
+            GatewayChatBackend(),
         )
 
     except InvalidModelResponse as exc:
@@ -507,11 +512,98 @@ def chat(request: ChatRequest):
     except BrainError as exc:
         raise HTTPException(
             503,
-            "Local model unavailable on port 9931. Help and Studio still work.",
+            str(exc),
         ) from exc
 
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+
+
+class MemoryRememberRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    text: str = Field(min_length=1, max_length=500)
+
+@app.post("/memory/remember", dependencies=LOCAL_ONLY)
+def memory_remember(request: MemoryRememberRequest):
+    """Called only after user approves the chat proposal card."""
+    from .memory import append_memory
+    try:
+        append_memory(request.text)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return {"saved": True, "message": f"Remembered: {request.text}"}
+
+@app.get("/memory", dependencies=LOCAL_ONLY)
+def memory_get():
+    from .memory import read_memory
+    return {"memory": read_memory()}
+
+class ProviderAddRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(min_length=1, max_length=64)
+    base_url: str = Field(min_length=1, max_length=300)
+    model: str = Field(min_length=1, max_length=200)
+    api_key_env: str = Field(min_length=1, max_length=64)
+    paid: StrictBool = False
+    daily_request_limit: int = Field(default=50, ge=1, le=10000)
+
+@app.post("/settings/providers", dependencies=LOCAL_ONLY)
+def settings_add_provider(request: ProviderAddRequest):
+    """Add OpenAI-compatible provider. Key itself is NEVER accepted/stored here;
+    only the env var name. Set the key in your environment."""
+    import re as _re
+    if not _re.fullmatch(r"[A-Za-z0-9_-]+", request.id):
+        raise HTTPException(422, "id: letters, numbers, - _ only")
+    if not _re.fullmatch(r"[A-Z_][A-Z0-9_]*", request.api_key_env):
+        raise HTTPException(422, "api_key_env must be an ENV_VAR_NAME")
+    if not request.base_url.startswith("https://"):
+        raise HTTPException(422, "base_url must start with https://")
+    from .gateway.config import providers_file
+    path = providers_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    existing = path.read_text(encoding="utf-8") if path.is_file() else ""
+    if f'id = "{request.id}"' in existing:
+        raise HTTPException(409, "Provider id already exists")
+    block = ("\n[[providers]]\n"
+             f'id = "{request.id}"\nkind = "openai_compat"\n'
+             f'base_url = "{request.base_url}"\nmodel = "{request.model}"\n'
+             f'api_key_env = "{request.api_key_env}"\n'
+             f'paid = {str(request.paid).lower()}\n'
+             f'daily_request_limit = {request.daily_request_limit}\n'
+             'allowed_data_classes = ["public", "personal"]\n')
+    with path.open("a", encoding="utf-8") as f:
+        f.write(block)
+    return {"added": request.id, "has_key": bool(os.getenv(request.api_key_env)),
+            "next": f"Set {request.api_key_env} in your environment and restart AEGIS."}
+
+class ChatProjectHealthRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    workspace_id: str | None = Field(default=None, max_length=64)
+
+@app.post("/chat/project-health", dependencies=LOCAL_ONLY)
+def chat_project_health(request: ChatProjectHealthRequest):
+    """User approved the chat proposal card: start existing Project Health workflow."""
+    workspaces = list_workspaces()
+    workspace_id = request.workspace_id or (workspaces[0]["id"] if workspaces else None)
+    if not workspace_id:
+        raise HTTPException(409, "No workspace configured. Add a project first (Home > Add project).")
+    try:
+        root = resolve_workspace(workspace_id)
+    except (KeyError, ValueError) as exc:
+        raise HTTPException(404, str(exc)) from exc
+    store = task_store()
+    guardian = GuardianV2(store, Policy(workspace()), workspace_resolver=lambda _id: root)
+    try:
+        result = start_project_health(TaskEngine(store), store, guardian, workspace_id, root)
+        proposal = result["proposal"]
+        return {"task_id": result["task"].id, "status": result["task"].status,
+                "workspace_id": workspace_id,
+                "proposal": {"proposal_id": proposal.id, "summary": proposal.summary,
+                             "expires_at": proposal.expires_at, "action_hash": proposal.action_hash},
+                "read_findings_summary": result["read_findings_summary"],
+                "message": "Project Health scan done (read-only). Approve the report proposal in Tasks & Approvals to save the report."}
+    finally:
+        store.close()
 
 
 class ProposalApproveRequest(BaseModel):

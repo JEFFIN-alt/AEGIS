@@ -1,5 +1,38 @@
 # AEGIS — Local-first AI employee (early development)
 
+**Core idea: AI can suggest. Python decides.** Nothing writes, sends, or
+executes without a proposal a human approves first.
+
+## Demo in 10 seconds — Project Health
+
+```bash
+pip install -r requirements.txt
+python demo_project_health.py .          # or any project folder
+```
+
+Read-only, offline scan of a project (structure, docs, license,
+dependencies, CI, tests, large files, secrets, git) with a health
+score and a fix-first list. Nothing is changed, no tests are executed,
+no model or network is used. This is the same deterministic scanner
+the full app runs behind its proposal/approval workflow.
+
+Example output on this repo: health score **79/100** — fix first:
+missing LICENSE file.
+
+New here? Read [docs/MODULE_MAP.md](docs/MODULE_MAP.md) — every module
+in plain words, in the order to learn them.
+
+> **Feature freeze:** Project Health is the one polished workflow.
+> New features wait until it is demo-ready end to end.
+
+## Chat with a free API (no cash)
+Set `OPENROUTER_API_KEY` (free, no card) and restart — chat works via
+OpenRouter free models (50 requests/day). See [docs/FREE_API.md](docs/FREE_API.md).
+Try in chat: `remember I like Manglish` or `check my project health` —
+both return an approval card; nothing runs without your approval.
+Memory lives in one `memory.md` file. Heavy GPU tasks:
+[docs/GPU_HEAVY_TASKS.md](docs/GPU_HEAVY_TASKS.md) (honest: no automatic free GPU).
+
 AEGIS is a local-first personal assistant prototype. The V0.6 development
 workflow researches one public page and saves a question-focused report.
 The offline funding demo is a separate example. Model evaluation stays in

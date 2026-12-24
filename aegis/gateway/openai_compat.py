@@ -64,6 +64,14 @@ class OpenAICompatProvider(ModelProvider):
         base = self.base_url[:-3] if self.base_url.endswith("/v1") else self.base_url
         url = base + "/v1/chat/completions"
         messages = [{"role": "user", "content": request}]
+        try:
+            env = json.loads(request)
+            if isinstance(env, dict) and env.get("__aegis_gateway__") and isinstance(env.get("messages"), list):
+                messages = [m for m in env["messages"] if isinstance(m, dict) and m.get("role") in {"system","user","assistant"} and isinstance(m.get("content"), str)]
+                if schema is None:
+                    schema = env.get("schema")
+        except ValueError:
+            pass
         payload: dict = {
             "model": self.model,
             "messages": messages,
@@ -95,9 +103,13 @@ class OpenAICompatProvider(ModelProvider):
             content = data["choices"][0]["message"]["content"]
             if not isinstance(content, str):
                 raise ProviderUnavailable("Hosted provider returned non-text content")
-            parsed = json.loads(content)
+            try:
+                parsed = json.loads(content)
+            except ValueError:
+                # Free models often ignore json_schema; wrap plain text as an answer.
+                return {"action": "answer", "message": content[:2000]}
             if not isinstance(parsed, dict):
-                raise ProviderUnavailable("Hosted decision was not an object")
+                return {"action": "answer", "message": str(parsed)[:2000]}
             return parsed
         except (HTTPError, URLError, TimeoutError, OSError, ValueError, KeyError, IndexError) as exc:
             raise ProviderUnavailable("Hosted provider request failed") from exc

@@ -38,10 +38,10 @@ SYSTEM_PROMPT = (
 )
 
 CHAT_HELP = (
-    "Chat can answer questions, explain ideas and draft text with the local model. "
-    "It cannot run tools, open files, browse, send messages or approve actions. "
-    "Use Studio separately for workspace PDFs and PDF or DOCX creation. "
-    "The research API can retrieve one public HTTPS page you specify."
+    "Chat can answer questions and draft text via a free hosted API (OpenRouter) "
+    "or the local model. Say 'remember <fact>' to save memory (approval card), "
+    "or 'check my project health' to get a Project Health proposal card. "
+    "Chat cannot approve actions itself: AI suggests, Python decides, you approve."
 )
 _CHAT_SCHEMA = {
     **DECISION_SCHEMA,
@@ -211,3 +211,46 @@ def run_once(prompt: str, backend: Backend, workspace: Path, fixture: Path) -> d
     demo = run_offline_demo(workspace, fixture)
     return {"action": action, "message": "Synthetic demonstration only: no real funders or emails.",
             "result": demo}
+
+
+@dataclass(frozen=True)
+class GatewayChatBackend:
+    """Chat via gateway: OpenRouter free / any OpenAI-compatible / local fallback."""
+    timeout_s: int = 60
+    def decide(self, request: str) -> Any:
+        from .gateway.default import gateway_decide
+        from .memory import read_memory
+        context = json.loads(request)
+        memory = read_memory()
+        system = _CHAT_PROMPT + (f" Saved memory about the user:\n{memory}" if memory else "")
+        messages = [{"role": "system", "content": system}]
+        for turn in context["history"]:
+            messages.append({"role": "user", "content": turn["prompt"]})
+            messages.append({"role": "assistant", "content": turn["message"]})
+        messages.append({"role": "user", "content": context["prompt"]})
+        try:
+            return gateway_decide(request, system_prompt=system, schema=_CHAT_SCHEMA,
+                                  max_tokens=512, messages=messages, timeout_s=self.timeout_s)
+        except InvalidModelResponse:
+            raise
+        except Exception as exc:
+            raise BrainError(
+                "No model available. Set OPENROUTER_API_KEY (free, no card) "
+                "or start the local model on port 9931. See docs/FREE_API.md"
+            ) from exc
+
+
+def chat_intent(prompt: str) -> dict | None:
+    """Deterministic intents (Python decides, not the model). Returns proposal card or None."""
+    text = prompt.strip()
+    low = text.casefold()
+    for prefix in ("remember ", "remember that ", "ormikkuka ", "ormikku "):
+        if low.startswith(prefix) and len(text) > len(prefix):
+            fact = text[len(prefix):].strip()
+            return {"kind": "proposal", "message": f"Save to memory: {fact}",
+                    "proposal": {"type": "memory_remember", "text": fact,
+                                 "summary": f"Remember: {fact}"}}
+    if any(k in low for k in ("project health", "health check", "project check cheyyu", "health nokku")):
+        return {"kind": "proposal", "message": "Run Project Health check?",
+                "proposal": {"type": "project_health", "summary": "Check project health (read-only scan, report needs separate approval)"}}
+    return None

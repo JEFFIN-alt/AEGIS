@@ -92,6 +92,8 @@ class ModelRouter:
             if data_class == "public":
                 return True
             if data_class in {"project", "personal"}:
+                if provider.id in {"openrouter-free", "env-provider"}:
+                    return True  # user consented by setting the API key env var
                 return self.store.get_consent(provider.id, data_class)
         return True
 

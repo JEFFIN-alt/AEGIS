@@ -125,3 +125,29 @@ def local_gateway_decide(
         owned = getattr(router, "_owned_store", None)
         if owned is not None:
             owned.close()
+
+
+def gateway_decide(request, *, system_prompt, schema, max_tokens=512, messages=None, timeout_s=60):
+    """Chat via gateway: configured hosted (e.g. OpenRouter free) or local llama fallback."""
+    envelope = {"__aegis_gateway__": True, "system_prompt": system_prompt,
+                "messages": messages or [{"role": "system", "content": system_prompt},
+                                         {"role": "user", "content": request}],
+                "schema": schema, "max_tokens": max_tokens}
+    payload = json.dumps(envelope, ensure_ascii=False)
+    router = get_default_router()
+    try:
+        if router.providers:
+            try:
+                decision, _info = router.call(payload, data_class="personal",
+                                              max_tokens=max_tokens, timeout_s=timeout_s)
+                return decision
+            except Exception as exc:
+                if type(exc).__name__ == "InvalidModelResponse":
+                    raise
+                pass  # fall through to local
+    finally:
+        owned = getattr(router, "_owned_store", None)
+        if owned is not None:
+            owned.close()
+    return local_gateway_decide(request, system_prompt=system_prompt, schema=schema,
+                                max_tokens=max_tokens, messages=messages, timeout_s=90)

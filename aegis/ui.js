@@ -2213,10 +2213,26 @@ async function submitChat(event) {
   el("chatPrompt").disabled = true;
   el("chatPrompt").value = "";
   displayChat("You", prompt);
-  const pending = displayChat("AEGIS", "Waiting for a local reply…");
+  const pending = displayChat("AEGIS", "Waiting for a reply…");
   try {
     const result = await postJSON("/chat", {prompt, history: state.chatHistory});
-    displayChat(result.kind === "model" ? "Local model · unverified text" : "Capabilities", result.message);
+    if (result.kind === "proposal" && result.proposal) {
+      const entry = displayChat("Proposal — your approval needed", result.proposal.summary);
+      const btn = create("button", "Approve", "primary");
+      btn.type = "button";
+      btn.addEventListener("click", async () => {
+        btn.disabled = true;
+        try {
+          const done = result.proposal.type === "memory_remember"
+            ? await postJSON("/memory/remember", {text: result.proposal.text})
+            : await postJSON("/chat/project-health", {});
+          displayChat("AEGIS", done.message || "Done.");
+        } catch (e) { displayChat("Unavailable", e.message); }
+      });
+      entry.append(document.createElement("br"), btn);
+    } else {
+      displayChat(result.kind === "model" ? "Model · unverified text" : "Capabilities", result.message);
+    }
     state.chatHistory.push({prompt, message: result.message});
     if (state.chatHistory.length > 2) state.chatHistory.shift();
   } catch (error) {
@@ -2256,6 +2272,18 @@ function bindForms() {
     }
   });
   el("reader").addEventListener("submit", readPdf);
+  const pf = el("providerForm");
+  if (pf) pf.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    try {
+      const r = await postJSON("/settings/providers", {
+        id: el("provId").value.trim(), base_url: el("provBase").value.trim(),
+        model: el("provModel").value.trim(), api_key_env: el("provEnv").value.trim(),
+        paid: false, daily_request_limit: 50});
+      el("provResult").textContent = r.next + (r.has_key ? " Key found in environment." : " Key not set yet.");
+      loadSettingsView();
+    } catch (e) { el("provResult").textContent = e.message; }
+  });
 }
 
 // ---------------------------------------------------------------------------

@@ -590,7 +590,7 @@ footer { padding: 16px 28px 26px; color: var(--muted); font-size: 12px; border-t
             </div>
           </form>
         </section>
-        <p class="meta">Chat cannot run tools, open files, browse, send messages, or approve actions.</p>
+        <p class="meta">Try: "remember I like Malayalam replies" or "check my project health" — you approve every action.</p>
       </section>
 
       <!-- ============================================================ -->
@@ -604,7 +604,16 @@ footer { padding: 16px 28px 26px; color: var(--muted); font-size: 12px; border-t
           </div>
           <button id="refreshSettingsBtn" class="ghost" type="button">Refresh</button>
         </div>
-        <div class="notice">Full settings (hosted model, consent management, usage limits) coming soon.</div>
+        <div class="notice">Free API: set <span class="mono">OPENROUTER_API_KEY</span> in your environment (free, no card — see docs/FREE_API.md), restart, chat works. Or add any OpenAI-compatible provider below. Keys are never stored here — only the env var name.</div>
+        <section class="panel"><div class="panel-head"><h2>Add provider</h2></div>
+          <form id="providerForm">
+            <label>Provider id <input id="provId" value="openrouter-free" required></label>
+            <label>Base URL <input id="provBase" value="https://openrouter.ai/api" required></label>
+            <label>Model <input id="provModel" value="openrouter/free" required></label>
+            <label>API key env var <input id="provEnv" value="OPENROUTER_API_KEY" required></label>
+            <button class="primary" type="submit">Add provider</button>
+            <p class="meta" id="provResult"></p>
+          </form></section>
         <section class="panel">
           <div class="panel-head"><h2>How AEGIS thinks</h2></div>
           <div class="kv-row">

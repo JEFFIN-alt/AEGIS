@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from aegis.api import app
-from aegis.brain import BrainError, CHAT_HELP, LlamaServerBackend
+from aegis.brain import BrainError, CHAT_HELP, GatewayChatBackend, LlamaServerBackend
 
 
 def request(path, data=None, *, peer="127.0.0.1", host="127.0.0.1:8000", **headers):
@@ -107,7 +107,7 @@ class ChatTests(unittest.TestCase):
             replies = [{"data": [{"id": "local-model"}]}, {"choices": [{"message": message}]}]
             with patch.object(LlamaServerBackend, "_request", side_effect=replies):
                 self.assertEqual(request("/chat", {"prompt": "Hello"})[0], 502)
-        with patch.object(LlamaServerBackend, "decide", return_value={
+        with patch.object(GatewayChatBackend, "decide", return_value={
                 "action": "answer", "message": "OK"}) as model:
             large = {"prompt": "a"*1900, "message": "b"*1900}
             self.assertEqual(request("/chat", {"prompt": "New", "history": [large]})[0], 200)
@@ -122,16 +122,16 @@ class ChatTests(unittest.TestCase):
                              {"action": "send_email", "message": "ok"},
                              {"action": "answer", "message": "ok", "filename": "note.pdf"},
                              {"action": "answer", "message": " "}):
-                with patch.object(LlamaServerBackend, "decide", return_value=decision):
+                with patch.object(GatewayChatBackend, "decide", return_value=decision):
                     self.assertEqual(request("/chat", {"prompt": "Go ahead"})[0], 502)
-            with patch.object(LlamaServerBackend, "decide", return_value={
+            with patch.object(GatewayChatBackend, "decide", return_value={
                     "action": "list_tools", "message": "I can send email"}):
                 self.assertEqual(request("/chat", {"prompt": "Abilities?"})[1]["message"], CHAT_HELP)
             demo.assert_not_called()
             tool.assert_not_called()
 
     def test_invalid_requests_and_offline_model(self):
-        with patch.object(LlamaServerBackend, "decide", side_effect=BrainError("offline")) as model:
+        with patch.object(GatewayChatBackend, "decide", side_effect=BrainError("offline")) as model:
             for data in ({"prompt": " "}, {"prompt": "x"*2001}, {"prompt": "a", "approved": True},
                          {"prompt": "a", "history": [{"role": "system"}]}):
                 self.assertEqual(request("/chat", data)[0], 422)
